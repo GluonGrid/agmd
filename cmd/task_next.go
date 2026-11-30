@@ -177,6 +177,7 @@ func runTaskNext(cmd *cobra.Command, args []string) error {
 	if err := attachComments(reg, &item); err != nil {
 		return fmt.Errorf("failed to load comments: %w", err)
 	}
+	attachNotes(reg, &item)
 	if taskJSON {
 		payload := struct {
 			OK            bool         `json:"ok"`
@@ -211,6 +212,7 @@ func runTaskNext(cmd *cobra.Command, args []string) error {
 	if picked.Content != "" {
 		fmt.Printf("\n%s\n", picked.Content)
 	}
+	printTaskNotes(item.Notes)
 	printTaskComments(item.Comments)
 	return nil
 }
