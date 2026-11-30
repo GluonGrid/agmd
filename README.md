@@ -272,14 +272,44 @@ agmd log show <id>
  "task":"android-intent-view","actor":"cli","before":{"status":"in_progress"},"after":{"status":"completed"}}
 ```
 
+- An event that names a task can change it: see [Rules](#rules).
 - `--type` must be a known event (`job.*`, `mr.*`, `deploy.*`, `decision.*`, `human.*`, `schedule.fired`, `artifact.shared`, `turn.*`, `ledger.error`); `task.*` records are agmd's own. Exit 2 for bad arguments or an unknown type.
 - `--key` makes a report idempotent: when that project's journal already holds the key, nothing is written, the first record's id is printed and the exit is 0. Keys are kept for good in `log/<project>/keys.idx` (rebuilt from the journal when it is missing).
-- A task that does not exist: exit 3, and the event is still written with `"task_missing": true`.
+- A task that does not exist: exit 3, and the event is still written with `"task_missing": true`. A rule that refuses: exit 5.
 - The actor of `log add` is `--actor`, else `$AGMD_ACTOR`, else `cli`. On agmd's own records it is `$AGMD_ACTOR`, else the command's `--author`/`--workflow-id`, else `cli`; the web board writes `app`, `task check` writes `check`. The turn id is read from the JSON file named by `$AGMD_TURN_FILE` (`{"turn": "..."}`), unless it is older than 6 hours.
 - `why` and `data` pass through the word list named by `$AGMD_REDACT` (`{"names": [...], "emails": [...]}`, the format of the agents' `redact.json`): a name becomes "the user", an address user@example.com. Only these two are redacted: `before` and `after` copy a task's fields as they are, so `subject`, `check` and `worktree_path` (an absolute path in your home) are in the journal unredacted, exactly as they are in the task files and `assignments.json`.
 - `log list` shows the newest first (default 50, `--limit 0` for all). Without `--project` it reads every journal but the turn records (those only with `--turn` or `--type 'turn.*'`).
 - A crash in the middle of a write can leave a last line without its newline: the next write cuts it off (or ends it, when it is a whole record). A crash between the journal line and its `keys.idx` line is repaired by the next write to that journal, keyed or not. A line that is not a record is skipped and counted (`1 unreadable line`).
 - The project names `_` and `_turn` are the journal's folders and are refused for tasks.
+
+### Rules
+
+When `log add` writes an event that names an existing task, agmd applies the rule of its type in the same project lock, after the key check (a repeated key runs no rule). Each rule looks at the task as it is, not at the events before it, so events may come in any order and more than once; applied twice, a rule changes nothing the second time.
+
+| Event | Rule | Reads |
+|---|---|---|
+| `job.queued` | Claim for `job-<jid>`, status `in_progress`. Held by another claim that is not stale: refused (exit 5), unless `data.force` | `--ref job:<jid>` |
+| `job.beat` | Heartbeat of every claim of `job-<jid>` in the project | `--ref job:<jid>` |
+| `job.ended` | Only when `job-<jid>` still holds the task: release it (back to `pending`), comment `Released: job <jid> ended <status>` | `--ref`, `data.status` (else the key's last part) |
+| `mr.opened` | Hold as `in-review-<repo>-mr<n>` (`merge-wait-...` with `data.review: false`), status `in_progress`, comment `In review: <url>`. Already held by this request: nothing | `--ref 'mr:<repo>!<n>'`, `data.url` (else the ref) |
+| `mr.reviewed` | Free, stale or held by this request: hold as `merge-wait-<repo>-mr<n>`, comment `Waits for the merge: <url> (review: <verdict>)`. Held by a job or another request: left alone | `data.verdict` (else `--why`) |
+| `mr.merged` | Status `completed`, claim dropped, comment `Merged: <url>` | |
+| `mr.closed` | Only when this request holds it: release (back to `pending`), comment `Closed, not merged: <url>` | |
+| `decision.answered` | With `data.settles: true`: status `completed`, comment `Decision answered: <answer>` | `data.answer` (else `--why`) |
+| `deploy.ok`, `deploy.rolled_back` | An open task: comment `Deployed: <ref>` / `Rolled back: <ref>`. A completed task: in the journal only | `--ref deploy:<repo>@<sha>` |
+
+The hold names are agent-run's (`in-review-<slug of the repo, 30 characters>-mr<n>`). A rule event without the `--ref` its rule needs is refused with exit 2 before anything is written; without `--task`, or with a task that does not exist, no rule runs.
+
+- **A completed task is not changed or commented by a rule.** A rule that would do so writes `rule.refused` ("task is completed") after the event and exits 5; the reason is printed. A rule that has nothing to do on a completed task (`job.ended`, `mr.closed`, `job.beat`, the deploy rules) leaves it alone: the event is in the journal only. A human task is never claimed or held (refused, exit 5).
+- **The change is a `task.*` record** (`task.claimed`, `task.released`, `task.status`, `task.commented`) of the task with `data.event` = the event's id, then the event as reported. The change is made before the event is written: a crash in between leaves the key free, and the repeat finds the change made. A rule writes the comment first and does not repeat a comment that is already the task's last one.
+- **A rule never triggers a rule.** `task.*`, `rule.*` and `intent.*` records are agmd's own: `log add` refuses them.
+- **`--shadow`** changes nothing: after the event it writes `rule.would` with what the rule would do (`data.before`/`after`, `comment`, `refused` or `nothing`) and prints `would: ...`, exit 0 also for a would-be refusal.
+
+```bash
+$ agmd log add --type mr.merged --project agents --task fix-login --ref 'mr:agents!85' \
+    --key 'mr.merged:agents!85' --actor agent-run --data '{"url":"https://forge/mr/85"}'
+ev-01M8PW5C4CN2CA fix-login: in_progress -> completed; claim in-review-agents-mr85 -> ""; comment "Merged: https://forge/mr/85"
+```
 
 ## Storage
 

@@ -43,6 +43,7 @@ var (
 	logTurn    string
 	logSince   string
 	logLimit   int
+	logShadow  bool
 )
 
 var logCmd = &cobra.Command{
@@ -71,7 +72,23 @@ Commands:
 
 Exit codes of 'add': 0 written (or the key was already there: the first
 record's id is printed), 2 bad arguments or an unknown type, 3 the task does
-not exist (the event is still written, with "task_missing": true).`,
+not exist (the event is still written, with "task_missing": true), 5 the
+rule refused (written as rule.refused).
+
+Rules (an event with --task changes the task, in the same lock):
+  job.queued         claim for job-<jid>, in_progress (held by a live other
+                     claim: refused; data.force takes it over)
+  job.beat           heartbeat of job-<jid>'s claims
+  job.ended          release what job-<jid> still holds, comment
+  mr.opened          hold in-review-<repo>-mr<n> (data.review=false:
+                     merge-wait-...), comment the link
+  mr.reviewed        hold merge-wait-<repo>-mr<n>, comment the verdict
+  mr.merged          completed, comment "Merged: <url>"
+  mr.closed          release this request's hold, comment
+  decision.answered  with data.settles=true: completed, comment the answer
+  deploy.*           comment on an open task (a completed one: journal only)
+A rule that would change or comment a completed task is refused.
+--shadow writes rule.would and changes nothing.`,
 }
 
 var logAddCmd = &cobra.Command{
@@ -84,6 +101,11 @@ nothing is written and the first record's id is printed (exit 0). Keys are
 kept for good. --actor defaults to $AGMD_ACTOR, else "cli". The turn id is
 read from $AGMD_TURN_FILE (ignored when older than 6 hours). --why and
 --data pass through the word list of $AGMD_REDACT.
+
+Rules read --ref (job:<jid>, 'mr:<repo>!<n>') and --data: url, review,
+verdict, status (job.ended), force (job.queued), settles and answer
+(decision.answered). See 'agmd log --help' for the table. --shadow writes
+rule.would with what the rule would do and changes nothing.
 
 Examples:
   agmd log add --type mr.merged --project agents --task android-intent-view \
@@ -126,6 +148,7 @@ func init() {
 	logAddCmd.Flags().StringVar(&logActorF, "actor", "", "Who caused it (default $AGMD_ACTOR or \"cli\")")
 	logAddCmd.Flags().StringVar(&logWhy, "why", "", "One line a human can read")
 	logAddCmd.Flags().StringVar(&logData, "data", "", "A JSON object with details")
+	logAddCmd.Flags().BoolVar(&logShadow, "shadow", false, "Write rule.would instead of applying the rule")
 	logAddCmd.Flags().BoolVar(&taskJSON, "json", false, "Output as JSON")
 
 	logListCmd.Flags().StringVar(&logProject, "project", "", "Only this project's journal (_ = no project, _turn = turns)")
@@ -171,8 +194,8 @@ func runLogAdd(cmd *cobra.Command, args []string) error {
 		}
 	}
 	var data json.RawMessage
+	var obj map[string]any
 	if strings.TrimSpace(logData) != "" {
-		var obj map[string]any
 		if err := json.Unmarshal([]byte(logData), &obj); err != nil || obj == nil {
 			return newTaskError("invalid_input", "--data must be a JSON object")
 		}
@@ -211,28 +234,44 @@ func runLogAdd(cmd *cobra.Command, args []string) error {
 			defer unlock()
 		}
 	}
+	var task *Task
 	if taskRef != "" {
-		if task, err := resolveTaskRef(reg, project, taskRef); err == nil {
-			rec.Task = task.Name
+		if t, err := resolveTaskRef(reg, project, taskRef); err == nil {
+			task, rec.Task = t, t.Name
 		} else {
 			rec.TaskMissing = true
 		}
 	}
 
-	id, repeat, err := writeLogRecord(reg, rec)
+	// A repeat is known before the rule runs: it changes nothing.
+	id, repeat, err := lookupLogKey(reg, rec)
 	if err != nil {
 		return err
 	}
+	var res *ruleResult
+	var ruleErr error
+	if !repeat {
+		id, repeat, res, ruleErr = addEventWithRule(reg, rec, task, obj, logShadow)
+		if id == "" {
+			return ruleErr
+		}
+	}
 	if taskJSON {
 		if err := printJSON(struct {
-			OK     bool   `json:"ok"`
-			ID     string `json:"id"`
-			Repeat bool   `json:"repeat,omitempty"`
-		}{OK: true, ID: id, Repeat: repeat}); err != nil {
+			OK     bool        `json:"ok"`
+			ID     string      `json:"id"`
+			Repeat bool        `json:"repeat,omitempty"`
+			Rule   *ruleResult `json:"rule,omitempty"`
+		}{OK: ruleErr == nil, ID: id, Repeat: repeat, Rule: res}); err != nil {
 			return err
 		}
+	} else if res != nil {
+		fmt.Println(id + " " + formatRuleResult(res))
 	} else {
 		fmt.Println(id)
+	}
+	if ruleErr != nil {
+		return ruleErr
 	}
 	if rec.TaskMissing && !repeat {
 		return newTaskError("not_found", "task '%s' not found in project '%s' (the event is recorded as %s)", taskRef, project, id)

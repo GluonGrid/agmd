@@ -279,7 +279,9 @@ func TestLogAdd_SameKeyTwiceWritesOneRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("repeat add: %v (want exit 0)", err)
 	}
-	if strings.TrimSpace(first) != strings.TrimSpace(second) || !strings.HasPrefix(first, "ev-") {
+	// The first prints the id and what the rule did; a repeat only the id.
+	first = strings.Fields(first)[0]
+	if first != strings.TrimSpace(second) || !strings.HasPrefix(first, "ev-") {
 		t.Fatalf("repeat printed %q, first %q", second, first)
 	}
 	var events []journalRec
@@ -310,8 +312,9 @@ func TestLogAdd_SameKeyTwiceWritesOneRecord(t *testing.T) {
 	// Another key is a new record; the same key in another project too.
 	run(t, "log", "add", "--type", "mr.merged", "--project", "agents", "--key", "mr.merged:agents!85")
 	run(t, "log", "add", "--type", "mr.merged", "--project", "other", "--key", "mr.merged:agents!84")
-	if n := len(journal(t, registry, "agents")); n != 3 {
-		t.Fatalf("agents journal has %d records, want 3", n)
+	// task.created, the rule's task.status, and the two mr.merged.
+	if n := len(journal(t, registry, "agents")); n != 4 {
+		t.Fatalf("agents journal has %d records, want 4", n)
 	}
 	if n := len(journal(t, registry, "other")); n != 1 {
 		t.Fatalf("other journal has %d records, want 1", n)
@@ -401,7 +404,7 @@ func TestLogAdd_ExitCodes(t *testing.T) {
 		t.Fatalf("missing-task record = %+v, output %q", last, out)
 	}
 	// The project/task form, and a project without a folder.
-	if _, err := runE(t, "log", "add", "--type", "mr.opened", "--task", "p/a"); err != nil {
+	if _, err := runE(t, "log", "add", "--type", "job.started", "--task", "p/a"); err != nil {
 		t.Fatalf("p/a: %v", err)
 	}
 	_, err = runE(t, "log", "add", "--type", "mr.opened", "--project", "nowhere", "--task", "x")
@@ -447,8 +450,9 @@ func TestLog_TornLastLineIsCutAtTheNextWrite(t *testing.T) {
 func TestLogList_FiltersOrderAndUnreadableLines(t *testing.T) {
 	registry := logSetup(t)
 	run(t, "task", "new", "a", "--project", "p", "--content", "x")
-	run(t, "log", "add", "--type", "mr.opened", "--project", "p", "--task", "a", "--key", "o")
-	run(t, "log", "add", "--type", "mr.merged", "--project", "p", "--task", "a", "--key", "m")
+	// Each rule writes its task.* record beside the event.
+	run(t, "log", "add", "--type", "mr.opened", "--project", "p", "--task", "a", "--key", "o", "--ref", "mr:p!1")
+	run(t, "log", "add", "--type", "mr.merged", "--project", "p", "--task", "a", "--key", "m", "--ref", "mr:p!1")
 	run(t, "log", "add", "--type", "job.ended", "--project", "q", "--key", "j")
 	run(t, "log", "add", "--type", "deploy.ok", "--key", "d")
 	run(t, "log", "add", "--type", "turn.opened", "--key", "t")
@@ -477,16 +481,16 @@ func TestLogList_FiltersOrderAndUnreadableLines(t *testing.T) {
 	}
 
 	all, _ := list()
-	if got := types(all); got != "deploy.ok,job.ended,mr.merged,mr.opened,task.created" {
+	if got := types(all); got != "deploy.ok,job.ended,task.status,mr.merged,task.claimed,mr.opened,task.created" {
 		t.Errorf("all (newest first, no turns) = %s", got)
 	}
-	if got, _ := list("--project", "p"); types(got) != "mr.merged,mr.opened,task.created" {
+	if got, _ := list("--project", "p"); types(got) != "task.status,mr.merged,task.claimed,mr.opened,task.created" {
 		t.Errorf("--project p = %s", types(got))
 	}
 	if got, _ := list("--type", "mr.*"); types(got) != "mr.merged,mr.opened" {
 		t.Errorf("--type mr.* = %s", types(got))
 	}
-	if got, _ := list("--task", "p/a", "--limit", "2"); types(got) != "mr.merged,mr.opened" {
+	if got, _ := list("--task", "p/a", "--limit", "2"); types(got) != "task.status,mr.merged" {
 		t.Errorf("--task p/a --limit 2 = %s", types(got))
 	}
 	if got, _ := list("--type", "turn.*"); types(got) != "turn.opened" {
@@ -495,7 +499,7 @@ func TestLogList_FiltersOrderAndUnreadableLines(t *testing.T) {
 	if got, _ := list("--since", time.Now().UTC().Add(time.Hour).Format(time.RFC3339)); len(got) != 0 {
 		t.Errorf("--since in an hour = %s", types(got))
 	}
-	if got, _ := list("--since", time.Now().UTC().Format("2006-01-02")); len(got) != 5 {
+	if got, _ := list("--since", time.Now().UTC().Format("2006-01-02")); len(got) != 7 {
 		t.Errorf("--since today = %s", types(got))
 	}
 	_, err := runE(t, "log", "list", "--since", "yesterday")
@@ -504,7 +508,7 @@ func TestLogList_FiltersOrderAndUnreadableLines(t *testing.T) {
 	f, _ := os.OpenFile(journalPath(registry, "p"), os.O_APPEND|os.O_WRONLY, 0)
 	f.WriteString("not json\n")
 	f.Close()
-	if got, bad := list("--project", "p"); bad != 1 || len(got) != 3 {
+	if got, bad := list("--project", "p"); bad != 1 || len(got) != 5 {
 		t.Errorf("unreadable = %d, records %d", bad, len(got))
 	}
 	if out := run(t, "log", "list", "--project", "p"); !strings.Contains(out, "1 unreadable line") || !strings.Contains(out, "mr.merged  p/a") {

@@ -28,6 +28,15 @@ concurrent processes.
   appends one line in one write. Lock order is always project lock(s) first,
   then the journal lock; never take a project lock while holding a journal
   lock.
+- The rules (`cmd/log_rules.go`) run in `log add` under the project lock,
+  after `lookupLogKey`: a repeated key runs no rule. A rule decides on the
+  task's state only (`ruleFunc` reads, `applyRule` writes), makes its
+  change before the event is written, and records it as a `task.*` record
+  with `data.event`. A rule that would change or comment a completed task
+  is refused (`rule.refused`, exit 5). `ruleFor` returns nil for `task.*`,
+  `rule.*` and `intent.*`: a record agmd writes never triggers a rule. A new
+  rule gets a test in `tests/integration/log_rules_test.go` (applied twice,
+  on a completed task, in shadow).
 - `tests/integration/task_concurrency_test.go` runs a built binary as parallel
   subprocesses; add a case there when you add a new mutating command.
 
@@ -96,6 +105,8 @@ in one locked step; never leave a replaced task open.
   record ids, turn id
 - `cmd/log_task.go` — `beginTaskChange`/`commit`: the `task.*` record of a
   change (snapshot before, diff after)
+- `cmd/log_rules.go` — the rules of `log add` (event -> task change, the
+  completed-task guard, `--shadow`)
 - `cmd/log_redact.go` — `$AGMD_REDACT` word list for `why` and `data`
 - `cmd/note.go`, `cmd/note_store.go` — `agmd note` (the Agents app's notes,
   `note/<project>/<slug>.md`; own lock: flock on `note/.lock`, format and slug
