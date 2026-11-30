@@ -142,7 +142,7 @@ func newTaskError(code, format string, args ...interface{}) error {
 		exitCode = 2
 	case "not_found":
 		exitCode = 3
-	case "project_mismatch":
+	case "project_mismatch", "completed":
 		exitCode = 4
 	case "invalid_transition":
 		exitCode = 5
@@ -214,10 +214,13 @@ done; 'status <t> completed --hold 2m' delays releasing dependents.
 'replace <old> --by <new>' closes <old> and moves its dependents to <new>.
 'move <t> --to-project P' keeps id and comments; refused with dependencies.
 'comment <t> --delete N' deletes comment #N (yours, or --force).
+History: every change is journaled; 'agmd log list --task <p>/<t>'.
 
 JSON: --json on every command; errors are one JSON line on stderr.
 Exit codes: 0 ok, 1 other, 2 invalid_input, 3 not_found (also: nothing to
-claim), 4 project_mismatch, 5 invalid_transition, 6 conflict.
+claim), 4 project_mismatch or completed (comment on a completed task,
+only with AGMD_COMPLETED_COMMENT=refuse),
+5 invalid_transition, 6 conflict.
 
 Examples:
   agmd task next --claim --workflow-id W --json | jq -r .task.name
@@ -1722,6 +1725,10 @@ func runTaskNew(cmd *cobra.Command, args []string) error {
 		content = string(stdinContent)
 	}
 
+	unlock, err := lockProject(reg, projectName)
+	if err != nil {
+		return err
+	}
 	task, err := createTask(reg, projectName, newTaskSpec{
 		Name:      name,
 		Content:   content,
@@ -1733,6 +1740,10 @@ func runTaskNew(cmd *cobra.Command, args []string) error {
 		Run:       runFields.Set,
 		DependsOn: strings.Split(taskBlockedBy+","+taskDependsOn, ","),
 	})
+	if err == nil {
+		beginTaskChange(reg, projectName, nil, logActor("")).commit("task.created", task, "", nil)
+	}
+	unlock() // before the editor: never hold the lock while waiting for the user
 	if err != nil {
 		return err
 	}
@@ -2052,9 +2063,11 @@ func runTaskClean(cmd *cobra.Command, args []string) error {
 		if loadErr != nil || current.Status != "completed" {
 			continue
 		}
+		change := beginTaskChange(reg, projectName, current, logActor(""))
 		if err := deleteTask(reg, projectName, current); err != nil {
 			fmt.Printf("  Failed to delete %s: %v\n", t.Name, err)
 		} else {
+			change.commit("task.deleted", nil, "clean", nil)
 			deleted++
 		}
 	}
@@ -2133,9 +2146,16 @@ func runTaskDelete(cmd *cobra.Command, args []string) error {
 	}
 	defer unlock()
 
+	// The task was read before the prompt: record the state that is deleted.
+	current := task
+	if fresh, loadErr := loadTask(task.FilePath); loadErr == nil {
+		current = fresh
+	}
+	change := beginTaskChange(reg, projectName, current, logActor(""))
 	if err := deleteTask(reg, projectName, task); err != nil {
 		return err
 	}
+	change.commit("task.deleted", nil, "", nil)
 
 	if taskJSON {
 		return printJSON(taskMutationJSONPayload{
@@ -2220,6 +2240,7 @@ func runTaskStatus(cmd *cobra.Command, args []string) error {
 		// Dependents may already have been claimed: a hold now would not undo that.
 		return newTaskError("invalid_transition", "task '%s' is already completed; --hold only applies when completing", taskName)
 	}
+	change := beginTaskChange(reg, projectName, task, logActor(""))
 	if err := setTaskStatus(task, newStatus); err != nil {
 		return err
 	}
@@ -2229,6 +2250,7 @@ func runTaskStatus(cmd *cobra.Command, args []string) error {
 	if err := saveTask(task); err != nil {
 		return fmt.Errorf("failed to save task: %w", err)
 	}
+	change.commit("task.status", task, "", nil)
 	holdUntil, held := completionHeldUntil(task, taskNow())
 
 	if taskJSON {
@@ -2295,6 +2317,7 @@ func runTaskAssign(cmd *cobra.Command, args []string) error {
 		return newTaskError("conflict", "task '%s' is already assigned to workflow '%s' (use --force to take it over)", task.Name, existing.WorkflowID)
 	}
 
+	change := beginTaskChange(reg, projectName, task, logActor(workflowID))
 	assignment := taskAssignment{
 		TaskID:       task.ID,
 		TaskName:     task.Name,
@@ -2307,6 +2330,7 @@ func runTaskAssign(cmd *cobra.Command, args []string) error {
 	if err := saveTaskAssignments(reg, projectName, assignments); err != nil {
 		return fmt.Errorf("failed to save assignments: %w", err)
 	}
+	change.commit("task.claimed", task, "", nil)
 
 	if taskJSON {
 		return printJSON(struct {
@@ -2364,6 +2388,13 @@ func runTaskUnassign(cmd *cobra.Command, args []string) error {
 		if removed == 0 {
 			return newTaskError("not_found", "no assignments found for workflow '%s' in project '%s'", workflowID, projectName)
 		}
+		sort.Strings(released)
+		changes := map[string]*taskChange{}
+		for _, name := range released {
+			if task, loadErr := loadTask(getTaskPath(reg, projectName, name)); loadErr == nil {
+				changes[name] = beginTaskChange(reg, projectName, task, logActor(""))
+			}
+		}
 		if saveErr := saveTaskAssignments(reg, projectName, assignments); saveErr != nil {
 			return fmt.Errorf("failed to save assignments: %w", saveErr)
 		}
@@ -2371,6 +2402,9 @@ func runTaskUnassign(cmd *cobra.Command, args []string) error {
 			if task, loadErr := loadTask(getTaskPath(reg, projectName, name)); loadErr == nil {
 				if releaseErr := releaseTask(task); releaseErr != nil {
 					return releaseErr
+				}
+				if change := changes[name]; change != nil {
+					change.commit("task.released", task, "", nil)
 				}
 			}
 		}
@@ -2407,9 +2441,11 @@ func runTaskUnassign(cmd *cobra.Command, args []string) error {
 		return taskErr
 	}
 
+	change := beginTaskChange(reg, projectName, task, logActor(""))
 	if releaseErr := releaseClaim(reg, projectName, task); releaseErr != nil {
 		return releaseErr
 	}
+	change.commit("task.released", task, "", nil)
 
 	if taskJSON {
 		return printJSON(taskMutationJSONPayload{

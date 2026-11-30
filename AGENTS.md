@@ -17,6 +17,17 @@ concurrent processes.
   `lockTwoProjects` (fixed name order, so it cannot deadlock).
 - Write files with `writeFileAtomic` (replace) or `writeFileExclusive`
   (create-once), never `os.WriteFile`.
+- Every command that changes a task writes its journal record in the same
+  locked step: `change := beginTaskChange(...)` before the change,
+  `change.commit("task.<what>", task, why, data)` after it (task nil when
+  deleted). One record per changed task; nothing changed, no record. A new
+  mutating command or web handler must do the same and get a case in
+  `tests/integration/log_test.go`.
+- The journal (`~/.agmd/log/<dir>/`) is the one append-only file type:
+  `writeLogRecord` takes the journal lock (`log/<dir>/.lock`) itself and
+  appends one line in one write. Lock order is always project lock(s) first,
+  then the journal lock; never take a project lock while holding a journal
+  lock.
 - `tests/integration/task_concurrency_test.go` runs a built binary as parallel
   subprocesses; add a case there when you add a new mutating command.
 
@@ -80,6 +91,12 @@ in one locked step; never leave a replaced task open.
   `board.js` (columns, cards, attention counts, keyboard, drag and drop,
   polling), `panel.js` (task panel), `runs.js` (run modal, console, runs list)
 - `PRODUCT.md` — product record used for design work
+- `cmd/log.go` — `agmd log add|list|show` (the journal, its event types)
+- `cmd/log_store.go` — journal files, append, torn-line repair, `keys.idx`,
+  record ids, turn id
+- `cmd/log_task.go` — `beginTaskChange`/`commit`: the `task.*` record of a
+  change (snapshot before, diff after)
+- `cmd/log_redact.go` — `$AGMD_REDACT` word list for `why` and `data`
 - `cmd/note.go`, `cmd/note_store.go` — `agmd note` (the Agents app's notes,
   `note/<project>/<slug>.md`; own lock: flock on `note/.lock`, format and slug
   rule kept in step with the app's notes.py)

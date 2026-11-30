@@ -209,6 +209,7 @@ func runTaskMove(cmd *cobra.Command, args []string) error {
 	if err := moveTask(reg, fromProject, toProject, task, taskWorkflowID, author); err != nil {
 		return err
 	}
+	logTaskMove(reg, fromProject, toProject, task.Name, logActor(author))
 
 	if taskJSON {
 		return printJSON(struct {

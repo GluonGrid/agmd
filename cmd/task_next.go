@@ -149,6 +149,7 @@ func runTaskNext(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("failed to save assignments: %w", err)
 		}
 	case "claim", "takeover":
+		change := beginTaskChange(reg, projectName, picked, logActor(workflowID))
 		if err := setTaskStatus(picked, "in_progress"); err != nil {
 			return err
 		}
@@ -165,12 +166,15 @@ func runTaskNext(cmd *cobra.Command, args []string) error {
 		if err := saveTaskAssignments(reg, projectName, assignments); err != nil {
 			return fmt.Errorf("failed to save assignments: %w", err)
 		}
+		var data map[string]any
 		if previous != nil {
 			note := fmt.Sprintf("Took over this task from workflow '%s' (no sign of life since %s).", previous.WorkflowID, previous.UpdatedAt)
 			if _, err := addTaskComment(reg, projectName, picked.ID, workflowID, note); err != nil {
 				return err
 			}
+			data = map[string]any{"taken_over_from": previous.WorkflowID, "idle_since": previous.UpdatedAt}
 		}
+		change.commit("task.claimed", picked, "", data)
 	}
 
 	item := taskToJSONItem(picked, taskMap, assignments, true)

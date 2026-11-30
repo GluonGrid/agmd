@@ -261,9 +261,12 @@ func claimTaskForRun(reg *registry.Registry, task *Task, workflowID string) {
 	if err != nil || current.Status == "completed" || current.Human {
 		return
 	}
+	change := beginTaskChange(reg, task.ProjectName, current, actorApp)
 	if setTaskStatus(current, "in_progress") != nil || saveTask(current) != nil {
 		return
 	}
+	// One record for the status and the claim, written while still locked.
+	defer change.commit("task.claimed", current, "", nil)
 	assignments, err := loadTaskAssignments(reg, task.ProjectName)
 	if err != nil {
 		return

@@ -302,6 +302,7 @@ func (h *taskWebHandler) handlePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	change := beginTaskChange(h.reg, project, task, actorApp)
 	if body.Status != nil {
 		if err := setTaskStatus(task, *body.Status); err != nil {
 			status, code := webErrorStatus(err)
@@ -347,6 +348,7 @@ func (h *taskWebHandler) handlePatch(w http.ResponseWriter, r *http.Request) {
 		writeWebError(w, http.StatusInternalServerError, "internal", fmt.Sprintf("failed to save task: %v", err))
 		return
 	}
+	change.commit(statusOrUpdate(change, task), task, "", nil)
 
 	h.writeTaskItem(w, project, task)
 }
@@ -385,11 +387,13 @@ func (h *taskWebHandler) handleComment(w http.ResponseWriter, r *http.Request) {
 		writeWebError(w, status, code, err.Error())
 		return
 	}
-	if _, err := addTaskComment(h.reg, project, task.ID, body.Author, body.Body); err != nil {
+	comment, err := addTaskComment(h.reg, project, task.ID, body.Author, body.Body)
+	if err != nil {
 		status, code := webErrorStatus(err)
 		writeWebError(w, status, code, err.Error())
 		return
 	}
+	logTaskComment(h.reg, project, task, actorApp, comment)
 	h.writeTaskItem(w, project, task)
 }
 
