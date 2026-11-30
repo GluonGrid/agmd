@@ -166,8 +166,8 @@ func runLogAdd(cmd *cobra.Command, args []string) error {
 		if err := validateName("project", project); err != nil {
 			return err
 		}
-		if project == logNoProjectDir || project == logTurnDir {
-			return newTaskError("invalid_input", "project name '%s' is reserved for the journal", project)
+		if err := refuseJournalProject(project); err != nil {
+			return err
 		}
 	}
 	var data json.RawMessage

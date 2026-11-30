@@ -22,6 +22,9 @@ const taskLockFilename = ".lock"
 // project's task directory, creating the directory if needed. Call the
 // returned function to release it.
 func lockProject(reg *registry.Registry, projectName string) (func(), error) {
+	if err := refuseJournalProject(projectName); err != nil {
+		return nil, err
+	}
 	taskDir := getTaskDir(reg, projectName)
 	if err := os.MkdirAll(taskDir, 0o755); err != nil {
 		return nil, fmt.Errorf("failed to create task directory: %w", err)

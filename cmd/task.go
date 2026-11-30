@@ -2065,6 +2065,7 @@ func runTaskClean(cmd *cobra.Command, args []string) error {
 		}
 		change := beginTaskChange(reg, projectName, current, logActor(""))
 		if err := deleteTask(reg, projectName, current); err != nil {
+			change.commitOnDisk("task.deleted", current.FilePath, err)
 			fmt.Printf("  Failed to delete %s: %v\n", t.Name, err)
 		} else {
 			change.commit("task.deleted", nil, "clean", nil)
@@ -2153,6 +2154,9 @@ func runTaskDelete(cmd *cobra.Command, args []string) error {
 	}
 	change := beginTaskChange(reg, projectName, current, logActor(""))
 	if err := deleteTask(reg, projectName, task); err != nil {
+		if !isNotFound(err) {
+			change.commitOnDisk("task.deleted", task.FilePath, err)
+		}
 		return err
 	}
 	change.commit("task.deleted", nil, "", nil)
@@ -2398,15 +2402,30 @@ func runTaskUnassign(cmd *cobra.Command, args []string) error {
 		if saveErr := saveTaskAssignments(reg, projectName, assignments); saveErr != nil {
 			return fmt.Errorf("failed to save assignments: %w", saveErr)
 		}
+		// Every claim is gone already: a task that fails to go back to
+		// pending still gets the record of what did change, and the others
+		// are still released.
+		var releaseFailed error
 		for _, name := range released {
-			if task, loadErr := loadTask(getTaskPath(reg, projectName, name)); loadErr == nil {
+			path := getTaskPath(reg, projectName, name)
+			if task, loadErr := loadTask(path); loadErr == nil {
+				change := changes[name]
 				if releaseErr := releaseTask(task); releaseErr != nil {
-					return releaseErr
+					if releaseFailed == nil {
+						releaseFailed = releaseErr
+					}
+					if change != nil {
+						change.commitOnDisk("task.released", path, releaseErr)
+					}
+					continue
 				}
-				if change := changes[name]; change != nil {
+				if change != nil {
 					change.commit("task.released", task, "", nil)
 				}
 			}
+		}
+		if releaseFailed != nil {
+			return releaseFailed
 		}
 		if taskJSON {
 			return printJSON(struct {
@@ -2443,6 +2462,7 @@ func runTaskUnassign(cmd *cobra.Command, args []string) error {
 
 	change := beginTaskChange(reg, projectName, task, logActor(""))
 	if releaseErr := releaseClaim(reg, projectName, task); releaseErr != nil {
+		change.commitOnDisk("task.released", task.FilePath, releaseErr)
 		return releaseErr
 	}
 	change.commit("task.released", task, "", nil)

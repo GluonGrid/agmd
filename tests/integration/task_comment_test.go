@@ -212,3 +212,37 @@ func TestTaskComment_CompletedTaskRefusedWhenOptedIn(t *testing.T) {
 		t.Errorf("comment on an open task failed: %v", err)
 	}
 }
+
+// Review note 5 of PR 12: the web board's comment honours the same guard.
+func TestTaskComment_WebRefusesOnCompletedTaskWhenSet(t *testing.T) {
+	registry := setup(t)
+	chdir(t)
+	run(t, "task", "new", "a", "--project", "proj-a", "--content", "work")
+	run(t, "task", "status", "a", "completed", "--project", "proj-a")
+	srv := boardServer(t)
+	url := srv.URL + "/api/tasks/proj-a/a/comments"
+
+	t.Setenv("AGMD_COMPLETED_COMMENT", "refuse")
+	before := len(journal(t, registry, "proj-a"))
+	status, data := webPost(t, url, map[string]interface{}{"body": "late"})
+	if status != http.StatusConflict || !strings.Contains(string(data), "completed: reopen it") {
+		t.Fatalf("POST on a completed task = %d %s, want 409 and the way out", status, data)
+	}
+	if n := len(showComments(t, "proj-a", "a")); n != 0 {
+		t.Fatalf("%d comments after the refusal", n)
+	}
+	if n := len(journal(t, registry, "proj-a")); n != before {
+		t.Fatalf("the refusal wrote %d records", n-before)
+	}
+	if status, data := webPost(t, url, map[string]interface{}{"body": "anyway", "force": true}); status != http.StatusOK {
+		t.Fatalf("forced POST = %d %s", status, data)
+	}
+
+	t.Setenv("AGMD_COMPLETED_COMMENT", "")
+	if status, data := webPost(t, url, map[string]interface{}{"body": "default"}); status != http.StatusOK {
+		t.Fatalf("POST with the default = %d %s", status, data)
+	}
+	if n := len(showComments(t, "proj-a", "a")); n != 2 {
+		t.Fatalf("%d comments, want 2", n)
+	}
+}

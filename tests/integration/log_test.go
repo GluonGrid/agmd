@@ -339,6 +339,39 @@ func TestLogAdd_KeyMissingFromIndexAfterACrashIsStillARepeat(t *testing.T) {
 	}
 }
 
+// Review note 1 of PR 12: the crash gap followed by a record without a key
+// used to lose the key, so a later repeat wrote a duplicate.
+func TestLogAdd_KeyMissingAfterACrashSurvivesAnUnkeyedWrite(t *testing.T) {
+	registry := logSetup(t)
+	run(t, "log", "add", "--type", "job.ended", "--key", "k1")
+	line := `{"id":"ev-01M8P5GQGHC6C5","t":"2026-11-30T05:10:00Z","type":"job.ended","key":"k2"}` + "\n"
+	f, err := os.OpenFile(journalPath(registry, "_"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(line)
+	f.Close()
+
+	// A record without a key comes next: it must add k2 to the index first.
+	run(t, "log", "add", "--type", "job.started")
+	idx := readFile(t, filepath.Join(registry, "log", "_", "keys.idx"))
+	if !strings.Contains(idx, "k2\tev-01M8P5GQGHC6C5\n") {
+		t.Fatalf("keys.idx after an unkeyed write = %q", idx)
+	}
+	out, err := runE(t, "log", "add", "--type", "job.ended", "--key", "k2")
+	if err != nil || strings.TrimSpace(out) != "ev-01M8P5GQGHC6C5" {
+		t.Fatalf("repeat = %q, %v", out, err)
+	}
+	if n := len(journal(t, registry, "_")); n != 3 {
+		t.Fatalf("%d records, want 3", n)
+	}
+	// The next writes do not add the key a second time.
+	run(t, "log", "add", "--type", "job.started")
+	if got := strings.Count(readFile(t, filepath.Join(registry, "log", "_", "keys.idx")), "k2\t"); got != 1 {
+		t.Fatalf("k2 is %d times in keys.idx", got)
+	}
+}
+
 func TestLogAdd_ExitCodes(t *testing.T) {
 	registry := logSetup(t)
 	run(t, "task", "new", "a", "--project", "p", "--content", "x")
@@ -524,5 +557,30 @@ func TestLog_RedactsWhyAndData(t *testing.T) {
 	}
 	if got := jsonText(rec.Data); got != `{"by":"the user","list":["user@example.com",3]}` {
 		t.Errorf("data = %s", got)
+	}
+}
+
+// Review note 4 of PR 12: "_" and "_turn" are the journal's folders, not
+// task projects.
+func TestLog_JournalFolderNamesAreNotTaskProjects(t *testing.T) {
+	registry := logSetup(t)
+	for _, name := range []string{"_", "_turn"} {
+		_, err := runE(t, "task", "new", "a", "--project", name, "--content", "x")
+		requireCode(t, err, "invalid_input", 2)
+		if !strings.Contains(err.Error(), "reserved for the journal") {
+			t.Fatalf("task new --project %s: %v", name, err)
+		}
+		_, err = runE(t, "task", "status", name+"/a", "completed")
+		requireCode(t, err, "invalid_input", 2)
+		if fileExists(filepath.Join(registry, "task", name)) {
+			t.Fatalf("task/%s was created", name)
+		}
+	}
+	run(t, "task", "new", "a", "--project", "p", "--content", "x")
+	_, err := runE(t, "task", "move", "a", "--project", "p", "--to-project", "_")
+	requireCode(t, err, "invalid_input", 2)
+	status, data := webPost(t, boardServer(t).URL+"/api/tasks", map[string]interface{}{"project": "_turn", "subject": "x"})
+	if status != http.StatusBadRequest {
+		t.Fatalf("web create in _turn = %d %s", status, data)
 	}
 }

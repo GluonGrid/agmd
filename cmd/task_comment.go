@@ -107,7 +107,7 @@ func runTaskComment(cmd *cobra.Command, args []string) error {
 	}
 	onCompleted := task.Status == "completed"
 	if onCompleted && !taskForce && refuseCompletedComment() {
-		return newTaskError("completed", "completed: reopen it or file a new task. Task '%s' is completed and a comment on it is easily missed: run 'agmd task reopen %s', or file a new task; --force comments anyway", task.Name, task.Name)
+		return completedCommentError(task)
 	}
 	comment, err := addTaskComment(reg, projectName, task.ID, author, body)
 	if err != nil {
@@ -150,6 +150,12 @@ func runTaskComment(cmd *cobra.Command, args []string) error {
 	green := color.New(color.FgGreen).SprintFunc()
 	fmt.Printf("%s Commented on task '%s'\n", green("✓"), task.Name)
 	return nil
+}
+
+// completedCommentError is the refusal of a comment on a completed task
+// (exit 4 in the CLI, 409 on the web board).
+func completedCommentError(task *Task) error {
+	return newTaskError("completed", "completed: reopen it or file a new task. Task '%s' is completed and a comment on it is easily missed: run 'agmd task reopen %s', or file a new task; --force comments anyway", task.Name, task.Name)
 }
 
 // refuseCompletedComment: is a comment on a completed task refused? Opt-in
