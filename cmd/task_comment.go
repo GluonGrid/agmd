@@ -42,8 +42,9 @@ Comments are shown, numbered from #1 (oldest), by 'agmd task show' and in
 the web board. --delete <n> removes comment n; a comment by another author
 is refused with "conflict" (status 6) unless you pass --force.
 
-A comment on a completed task is stored, but a warning on stderr says it is
-easily missed: reopen the task ('agmd task reopen') or file a new task.
+A comment on a completed task is refused with "completed" (status 4): it is
+easily missed. Reopen the task ('agmd task reopen') or file a new task;
+--force comments anyway.
 
 Examples:
   agmd task comment setup-db "Schema migrated, seeding next" --author agent-1
@@ -61,7 +62,7 @@ func init() {
 	taskCommentCmd.Flags().StringVar(&taskCommentAuthor, "author", "", "Comment author (default $AGMD_AUTHOR or \"user\")")
 	taskCommentCmd.Flags().StringVar(&taskContent, "content", "", "Comment body")
 	taskCommentCmd.Flags().IntVar(&taskCommentDelete, "delete", 0, "Delete comment number n (1 = oldest, as numbered by 'task show')")
-	taskCommentCmd.Flags().BoolVar(&taskForce, "force", false, "With --delete: delete a comment by another author")
+	taskCommentCmd.Flags().BoolVar(&taskForce, "force", false, "Comment on a completed task anyway; with --delete: delete a comment by another author")
 }
 
 func runTaskComment(cmd *cobra.Command, args []string) error {
@@ -102,10 +103,14 @@ func runTaskComment(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if task.Status == "completed" && !taskForce {
+		return newTaskError("completed", "completed: reopen it or file a new task. Task '%s' is completed and a comment on it is easily missed: run 'agmd task reopen %s', or file a new task; --force comments anyway", task.Name, task.Name)
+	}
 	comment, err := addTaskComment(reg, projectName, task.ID, author, body)
 	if err != nil {
 		return err
 	}
+	logTaskComment(reg, projectName, task, logActor(comment.Author), comment)
 	// A comment from the claiming workflow is a sign of life for its claim.
 	assignments, err := loadTaskAssignments(reg, projectName)
 	if err != nil {
@@ -116,10 +121,6 @@ func runTaskComment(cmd *cobra.Command, args []string) error {
 		if err := saveTaskAssignments(reg, projectName, assignments); err != nil {
 			return fmt.Errorf("failed to save assignments: %w", err)
 		}
-	}
-
-	if task.Status == "completed" {
-		fmt.Fprintf(os.Stderr, "warning: task '%s' is completed; this comment is easily missed. Run 'agmd task reopen %s' to continue the work, or file a new task\n", task.Name, task.Name)
 	}
 
 	if taskJSON {
@@ -299,6 +300,8 @@ func runTaskCommentDelete(args []string) error {
 	if err != nil {
 		return err
 	}
+	deleted := &taskChange{reg: reg, project: projectName, name: task.Name, actor: logActor(author)}
+	deleted.commit("task.comment_deleted", nil, "", map[string]any{"n": taskCommentDelete, "author": removed.Author})
 	if taskJSON {
 		return printJSON(struct {
 			OK      bool        `json:"ok"`

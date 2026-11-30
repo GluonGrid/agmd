@@ -121,6 +121,20 @@ func replaceTask(reg *registry.Registry, projectName string, oldTask, newTask *T
 	return result, nil
 }
 
+// beginReplaceChanges snapshots the tasks a replace may change: the old and
+// the new task and every task that depends on the old one.
+func beginReplaceChanges(reg *registry.Registry, projectName string, oldTask, newTask *Task, actor string) map[string]*taskChange {
+	changed := []*Task{oldTask, newTask}
+	if tasks, err := loadProjectTasks(reg, projectName); err == nil {
+		for _, t := range tasks {
+			if t.Name != oldTask.Name && t.Name != newTask.Name && dependsOnTask(t, oldTask) {
+				changed = append(changed, t)
+			}
+		}
+	}
+	return beginTaskChanges(reg, projectName, changed, actor)
+}
+
 // moveDependency swaps every reference to oldTask for newName, without
 // duplicating newName.
 func moveDependency(deps []string, oldTask *Task, newName string) []string {
@@ -200,9 +214,19 @@ func runTaskReplace(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	changes := beginReplaceChanges(reg, projectName, oldTask, newTask, logActor(author))
 	result, err := replaceTask(reg, projectName, oldTask, newTask, author)
 	if err != nil {
 		return err
+	}
+	changes[oldTask.Name].commit("task.replaced", oldTask, "replaced by "+newTask.Name, nil)
+	changes[newTask.Name].commit("task.replaced", newTask, "replaces "+oldTask.Name, nil)
+	for _, name := range result.Moved {
+		if c, ok := changes[name]; ok {
+			if t, loadErr := loadTask(getTaskPath(reg, projectName, name)); loadErr == nil {
+				c.commit("task.replaced", t, "dependency moved from "+oldTask.Name+" to "+newTask.Name, nil)
+			}
+		}
 	}
 
 	if taskJSON {

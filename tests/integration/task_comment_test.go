@@ -140,26 +140,30 @@ func TestTaskWeb_CommentEndpoint(t *testing.T) {
 	}
 }
 
-func TestTaskComment_CompletedTaskWarnsButStores(t *testing.T) {
+func TestTaskComment_CompletedTaskIsRefusedUnlessForce(t *testing.T) {
 	setup(t)
 	chdir(t)
 	run(t, "task", "new", "a", "--project", "p", "--content", "work")
 	run(t, "task", "status", "a", "completed", "--project", "p")
 
-	out, err := runE(t, "task", "comment", "a", "Merged: abc", "--project", "p")
-	if err != nil {
-		t.Fatalf("comment on completed task failed: %v", err)
+	_, err := runE(t, "task", "comment", "a", "Merged: abc", "--project", "p")
+	requireCode(t, err, "completed", 4)
+	if msg := err.Error(); !strings.Contains(msg, "completed: reopen it or file a new task") || !strings.Contains(msg, "agmd task reopen a") {
+		t.Errorf("refusal does not name the way: %s", msg)
 	}
-	if !strings.Contains(out, "agmd task reopen") || !strings.Contains(out, "new task") {
-		t.Errorf("warning does not name the way:\n%s", out)
+	if n := len(showComments(t, "p", "a")); n != 0 {
+		t.Errorf("got %d comments after the refusal, want 0", n)
+	}
+
+	if _, err := runE(t, "task", "comment", "a", "Merged: abc", "--project", "p", "--force"); err != nil {
+		t.Fatalf("--force comment on completed task failed: %v", err)
 	}
 	if n := len(showComments(t, "p", "a")); n != 1 {
-		t.Errorf("got %d comments, want 1", n)
+		t.Errorf("got %d comments after --force, want 1", n)
 	}
 
 	run(t, "task", "new", "b", "--project", "p", "--content", "work")
-	out, _ = runE(t, "task", "comment", "b", "note", "--project", "p")
-	if strings.Contains(out, "warning") {
-		t.Errorf("open task got a warning:\n%s", out)
+	if _, err := runE(t, "task", "comment", "b", "note", "--project", "p"); err != nil {
+		t.Errorf("comment on an open task failed: %v", err)
 	}
 }

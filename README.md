@@ -164,7 +164,7 @@ agmd task status setup-db completed                   # Finish it
 agmd task unassign setup-db                           # Release the claim (back to pending if unfinished)
 ```
 
-`task show` numbers comments from `#1` (oldest). `agmd task comment <task> --delete <n> --author <you>` deletes comment `n`; a comment by another author is refused with `conflict` unless you pass `--force` (for example to remove a personal detail an agent posted). A comment on a completed task is still stored (exit 0), with a warning on stderr that it is easily missed: reopen the task with `agmd task reopen`, or file a new task.
+`task show` numbers comments from `#1` (oldest). `agmd task comment <task> --delete <n> --author <you>` deletes comment `n`; a comment by another author is refused with `conflict` unless you pass `--force` (for example to remove a personal detail an agent posted). A comment on a completed task is refused with `completed` (exit 4), because it is easily missed: reopen the task with `agmd task reopen`, or file a new task; `--force` comments anyway.
 
 `next --claim` atomically picks the highest-priority agent task (never a [human task](#human-tasks)) that is ready and unassigned, assigns it to the workflow and marks it `in_progress`; two agents never get the same task. If the workflow already holds an unfinished task, that task is returned instead (`"action":"resume"`), so a restarted agent picks up where it left off. Without `--claim`, `agmd task next` only shows the next task.
 
@@ -193,6 +193,7 @@ Every `agmd task` command takes `--json`. Errors are printed to stderr as `{"err
 | `invalid_input` | 2 | Bad arguments |
 | `not_found` | 3 | No such task, or nothing ready for `next` |
 | `project_mismatch` | 4 | Task reference names another project |
+| `completed` | 4 | `task comment` on a completed task (reopen it or file a new task; `--force` comments anyway) |
 | `invalid_transition` | 5 | Status change not allowed (leaving completed other than by `reopen`, or reopening a task that isn't completed) |
 | `conflict` | 6 | Task already assigned to another workflow (`assign --force` takes it over), a task for the human, or a reopen refused because a dependent was already claimed, started or completed |
 
@@ -245,9 +246,41 @@ The board can also **run tasks with Claude Code**: select cards (shift-click, `x
 
 The server binds to `127.0.0.1` and refuses requests from other sites (foreign `Origin` or non-IP `Host`), since it can start processes that modify your files.
 
+## Journal
+
+agmd keeps a journal of what happened to the board: one JSON record per line in `~/.agmd/log/<project>/<YYYY-MM>.jsonl` (records without a project in `log/_/`, `turn.*` records in `log/_turn/`). It is append-only and written under the project lock.
+
+Every agmd command that changes a task writes a `task.*` record by itself, with the changed fields before and after: `task.created`, `task.status`, `task.claimed`, `task.released`, `task.commented`, `task.comment_deleted`, `task.updated`, `task.reopened`, `task.replaced`, `task.moved`, `task.deleted`, `task.dep`. So a change from the web board, a script or a command typed by hand is in the journal without anyone reporting it. A task's body is recorded as a short hash and a comment as its number and author, not their text. A heartbeat or a resumed claim changes nothing and writes nothing.
+
+Others report outside events with `agmd log add`:
+
+```bash
+agmd log add --type mr.merged --project agents --task android-intent-view \
+     --ref 'mr:agents!84' --key 'mr.merged:agents!84' --actor agent-run \
+     --why "Merged: <url>" --data '{"by":"user"}'      # prints the record id
+agmd log list [--project P] [--task T] [--type 'mr.*'] [--turn ID] [--since 2026-11-30] [--limit N] [--json]
+agmd log show <id>
+```
+
+```json
+{"id":"ev-01M8P5GQGHC6C5","t":"2026-11-30T05:10:00Z","type":"mr.merged","key":"mr.merged:agents!84",
+ "project":"agents","task":"android-intent-view","actor":"agent-run","ref":"mr:agents!84",
+ "turn":"60a01964-...","why":"Merged: <url>","data":{"by":"user"}}
+{"id":"ev-01M8P5GQG8EKBW","t":"2026-11-30T05:10:01Z","type":"task.status","project":"agents",
+ "task":"android-intent-view","actor":"cli","before":{"status":"in_progress"},"after":{"status":"completed"}}
+```
+
+- `--type` must be a known event (`job.*`, `mr.*`, `deploy.*`, `decision.*`, `human.*`, `schedule.fired`, `artifact.shared`, `turn.*`, `ledger.error`); `task.*` records are agmd's own. Exit 2 for bad arguments or an unknown type.
+- `--key` makes a report idempotent: when that project's journal already holds the key, nothing is written, the first record's id is printed and the exit is 0. Keys are kept for good in `log/<project>/keys.idx` (rebuilt from the journal when it is missing).
+- A task that does not exist: exit 3, and the event is still written with `"task_missing": true`.
+- The actor of `log add` is `--actor`, else `$AGMD_ACTOR`, else `cli`. On agmd's own records it is `$AGMD_ACTOR`, else the command's `--author`/`--workflow-id`, else `cli`; the web board writes `app`, `task check` writes `check`. The turn id is read from the JSON file named by `$AGMD_TURN_FILE` (`{"turn": "..."}`), unless it is older than 6 hours.
+- `why` and `data` pass through the word list named by `$AGMD_REDACT` (`{"names": [...], "emails": [...]}`, the format of the agents' `redact.json`): a name becomes "the user", an address user@example.com.
+- `log list` shows the newest first (default 50, `--limit 0` for all). Without `--project` it reads every journal but the turn records (those only with `--turn` or `--type 'turn.*'`).
+- A crash in the middle of a write can leave a last line without its newline: the next write cuts it off (or ends it, when it is a whole record). A line that is not a record is skipped and counted (`1 unreadable line`).
+
 ## Storage
 
-Each task is a markdown file with YAML frontmatter at `~/.agmd/task/<project>/<name>.md`. The frontmatter carries `created_at`, `updated_at` and `completed_at` (RFC 3339, UTC; tasks created before these existed simply lack them), and `completion_counts_at` for a completion with `--hold`. Claims live in `<project>/assignments.json` and comments in `<project>/comments/<task-id>.json`. Set `AGMD_HOME` to use another directory. Because tasks are plain files, you can version `~/.agmd` with git to carry it between machines.
+Each task is a markdown file with YAML frontmatter at `~/.agmd/task/<project>/<name>.md`. The frontmatter carries `created_at`, `updated_at` and `completed_at` (RFC 3339, UTC; tasks created before these existed simply lack them), and `completion_counts_at` for a completion with `--hold`. Claims live in `<project>/assignments.json` and comments in `<project>/comments/<task-id>.json`. The journal is in `~/.agmd/log/` (see [Journal](#journal)). Set `AGMD_HOME` to use another directory. Because tasks are plain files, you can version `~/.agmd` with git to carry it between machines.
 
 ## Installation
 

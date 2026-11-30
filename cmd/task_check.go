@@ -142,6 +142,7 @@ func completeCheckedTask(reg *registry.Registry, projectName string, checked *Ta
 	if !task.Human || task.Status == "completed" || task.Check != checked.Check {
 		return false, nil
 	}
+	change := beginTaskChange(reg, projectName, task, actorCheck)
 	if err := setTaskStatus(task, "completed"); err != nil {
 		return false, err
 	}
@@ -153,7 +154,9 @@ func completeCheckedTask(reg *registry.Registry, projectName string, checked *Ta
 		note = "verified automatically: check exited 0"
 	}
 	result.Note = note
-	if _, err := addTaskComment(reg, projectName, task.ID, author, note); err != nil {
+	_, err = addTaskComment(reg, projectName, task.ID, author, note)
+	change.commit("task.status", task, "check passed", nil)
+	if err != nil {
 		return false, err
 	}
 	return true, nil

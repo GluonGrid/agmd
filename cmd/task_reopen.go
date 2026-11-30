@@ -204,9 +204,11 @@ func runTaskReopen(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	change := beginTaskChange(reg, projectName, task, logActor(author))
 	if err := reopenTask(reg, projectName, task, author); err != nil {
 		return err
 	}
+	change.commit("task.reopened", task, "", nil)
 
 	if taskJSON {
 		return printJSON(taskMutationJSONPayload{

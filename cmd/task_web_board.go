@@ -115,16 +115,19 @@ func (h *taskWebHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeWebError(w, status, code, err.Error())
 		return
 	}
+	beginTaskChange(h.reg, project, nil, actorApp).commit("task.created", task, "", nil)
 	h.writeTaskItem(w, project, task)
 }
 
 func (h *taskWebHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	h.mutateTask(w, r, func(project string, task *Task) bool {
+		change := beginTaskChange(h.reg, project, task, actorApp)
 		if err := deleteTask(h.reg, project, task); err != nil {
 			status, code := webErrorStatus(err)
 			writeWebError(w, status, code, err.Error())
 			return false
 		}
+		change.commit("task.deleted", nil, "", nil)
 		writeWebJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "id": task.ID})
 		return false
 	})
@@ -132,11 +135,13 @@ func (h *taskWebHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 
 func (h *taskWebHandler) handleRelease(w http.ResponseWriter, r *http.Request) {
 	h.mutateTask(w, r, func(project string, task *Task) bool {
+		change := beginTaskChange(h.reg, project, task, actorApp)
 		if err := releaseClaim(h.reg, project, task); err != nil {
 			status, code := webErrorStatus(err)
 			writeWebError(w, status, code, err.Error())
 			return false
 		}
+		change.commit("task.released", task, "", nil)
 		return true
 	})
 }

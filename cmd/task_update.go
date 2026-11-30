@@ -285,6 +285,7 @@ func runTaskUpdate(cmd *cobra.Command, args []string, action string) error {
 	if action == "update" && task.Status == "completed" && !taskForce {
 		return newTaskError("invalid_transition", "task '%s' is completed; pass --force to change it anyway", task.Name)
 	}
+	change := beginTaskChange(reg, projectName, task, logActor(""))
 	changes, err := applyTaskUpdate(task, u)
 	if err != nil {
 		return err
@@ -292,6 +293,7 @@ func runTaskUpdate(cmd *cobra.Command, args []string, action string) error {
 	if err := saveTask(task); err != nil {
 		return fmt.Errorf("failed to save task: %w", err)
 	}
+	change.commit("task.updated", task, "", nil)
 
 	if taskJSON {
 		return printJSON(taskMutationJSONPayload{

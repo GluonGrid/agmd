@@ -130,12 +130,14 @@ func withDependencyPair(args []string, change func(task, dep *Task, reg *registr
 	if err != nil {
 		return "", nil, nil, newTaskError("not_found", "dependency task '%s' not found in project '%s'", args[1], projectName)
 	}
+	record := beginTaskChange(reg, projectName, task, logActor(""))
 	if err := change(task, dep, reg, projectName); err != nil {
 		return "", nil, nil, err
 	}
 	if err := saveTask(task); err != nil {
 		return "", nil, nil, fmt.Errorf("failed to save task: %w", err)
 	}
+	record.commit("task.dep", task, "", nil)
 	return projectName, task, dep, nil
 }
 

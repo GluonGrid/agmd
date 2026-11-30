@@ -561,3 +561,61 @@ func TestNoteConcurrency_ParallelAppendsAreNotLost(t *testing.T) {
 		}
 	}
 }
+
+func TestLogConcurrency_ParallelAddsLoseNoLine(t *testing.T) {
+	registry := logSetup(t)
+	run(t, "task", "new", "a", "--project", "p", "--content", "x")
+	const n = 24
+	results := runParallel(t, n, func(i int) []string {
+		if i%2 == 0 { // half report events, half change the task
+			return []string{"log", "add", "--type", "job.beat", "--project", "p", "--task", "a", "--key", fmt.Sprintf("beat-%d", i)}
+		}
+		return []string{"task", "comment", "a", fmt.Sprintf("note %d", i), "--project", "p", "--author", fmt.Sprintf("w%d", i)}
+	})
+	for i, r := range results {
+		if r.err != nil {
+			t.Fatalf("process %d: %v", i, r.err)
+		}
+	}
+	recs := journal(t, registry, "p") // fails on a torn or mixed line
+	beats, comments, ids := 0, 0, map[string]bool{}
+	for _, r := range recs {
+		ids[r.ID] = true
+		switch r.Type {
+		case "job.beat":
+			beats++
+		case "task.commented":
+			comments++
+		}
+	}
+	if beats != n/2 || comments != n/2 || len(ids) != len(recs) {
+		t.Fatalf("%d beats, %d comments, %d distinct ids of %d records; want %d each", beats, comments, len(ids), len(recs), n/2)
+	}
+	if idx := strings.Count(readFile(t, filepath.Join(registry, "log", "p", "keys.idx")), "\n"); idx != n/2 {
+		t.Fatalf("keys.idx has %d lines, want %d", idx, n/2)
+	}
+}
+
+func TestLogConcurrency_ParallelSameKeyWritesOnce(t *testing.T) {
+	registry := logSetup(t)
+	const n = 32
+	results := runParallel(t, n, func(int) []string {
+		return []string{"log", "add", "--type", "mr.merged", "--project", "p", "--key", "mr.merged:p!1"}
+	})
+	first := ""
+	for i, r := range results {
+		if r.err != nil {
+			t.Fatalf("process %d: %v", i, r.err)
+		}
+		id := strings.TrimSpace(string(r.stdout))
+		if first == "" {
+			first = id
+		}
+		if id != first {
+			t.Fatalf("process %d printed %s, another %s", i, id, first)
+		}
+	}
+	if recs := journal(t, registry, "p"); len(recs) != 1 || recs[0].ID != first {
+		t.Fatalf("records = %+v", recs)
+	}
+}
