@@ -581,6 +581,8 @@ type taskJSONItem struct {
 	Assignment          *taskAssignment     `json:"assignment,omitempty"`
 	Content             string              `json:"content,omitempty"`
 	Comments            []taskComment       `json:"comments,omitempty"`
+	Notes               []taskNoteRef       `json:"notes,omitempty"`
+	NotesHint           string              `json:"notes_hint,omitempty"`
 }
 
 type taskListJSONPayload struct {
@@ -1825,6 +1827,7 @@ func runTaskShow(cmd *cobra.Command, args []string) error {
 	if err := attachComments(reg, &item); err != nil {
 		return fmt.Errorf("failed to load comments: %w", err)
 	}
+	attachNotes(reg, &item)
 	if taskJSON {
 		return printJSON(item)
 	}
@@ -1881,6 +1884,7 @@ func runTaskShow(cmd *cobra.Command, args []string) error {
 	if task.Content != "" {
 		fmt.Printf("\n%s\n", task.Content)
 	}
+	printTaskNotes(item.Notes)
 	printTaskComments(item.Comments)
 
 	return nil

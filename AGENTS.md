@@ -83,6 +83,7 @@ in one locked step; never leave a replaced task open.
 - `cmd/note.go`, `cmd/note_store.go` — `agmd note` (the Agents app's notes,
   `note/<project>/<slug>.md`; own lock: flock on `note/.lock`, format and slug
   rule kept in step with the app's notes.py)
+- `cmd/task_notes.go` — notes of a task for `task show`/`next` (front matter only)
 - `cmd/task_completion.go` — shell completion for task names and flags
 - `pkg/registry` — resolves the data directory (`AGMD_HOME` or `~/.agmd`)
 - `tests/integration` — in-process CLI tests
