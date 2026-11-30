@@ -140,11 +140,46 @@ func TestTaskWeb_CommentEndpoint(t *testing.T) {
 	}
 }
 
-func TestTaskComment_CompletedTaskIsRefusedUnlessForce(t *testing.T) {
-	setup(t)
+func TestTaskComment_CompletedTaskWarnsByDefault(t *testing.T) {
+	registry := setup(t)
 	chdir(t)
+	t.Setenv("AGMD_COMPLETED_COMMENT", "")
 	run(t, "task", "new", "a", "--project", "p", "--content", "work")
 	run(t, "task", "status", "a", "completed", "--project", "p")
+
+	out, err := runE(t, "task", "comment", "a", "Merged: abc", "--project", "p")
+	if err != nil {
+		t.Fatalf("comment on completed task failed: %v", err)
+	}
+	if !strings.Contains(out, "warning: task 'a' is completed") || !strings.Contains(out, "agmd task reopen a") {
+		t.Errorf("warning does not name the way:\n%s", out)
+	}
+	if n := len(showComments(t, "p", "a")); n != 1 {
+		t.Errorf("got %d comments, want 1", n)
+	}
+	recs := journal(t, registry, "p")
+	if last := recs[len(recs)-1]; last.Type != "task.commented" || last.Data["task_completed"] != true {
+		t.Errorf("journal record = %+v", last)
+	}
+
+	run(t, "task", "new", "b", "--project", "p", "--content", "work")
+	out, _ = runE(t, "task", "comment", "b", "note", "--project", "p")
+	if strings.Contains(out, "warning") {
+		t.Errorf("open task got a warning:\n%s", out)
+	}
+	recs = journal(t, registry, "p")
+	if last := recs[len(recs)-1]; last.Type != "task.commented" || last.Data["task_completed"] != nil {
+		t.Errorf("journal record of an open task = %+v", last)
+	}
+}
+
+func TestTaskComment_CompletedTaskRefusedWhenOptedIn(t *testing.T) {
+	registry := setup(t)
+	chdir(t)
+	t.Setenv("AGMD_COMPLETED_COMMENT", "refuse")
+	run(t, "task", "new", "a", "--project", "p", "--content", "work")
+	run(t, "task", "status", "a", "completed", "--project", "p")
+	before := len(journal(t, registry, "p"))
 
 	_, err := runE(t, "task", "comment", "a", "Merged: abc", "--project", "p")
 	requireCode(t, err, "completed", 4)
@@ -154,12 +189,22 @@ func TestTaskComment_CompletedTaskIsRefusedUnlessForce(t *testing.T) {
 	if n := len(showComments(t, "p", "a")); n != 0 {
 		t.Errorf("got %d comments after the refusal, want 0", n)
 	}
+	if n := len(journal(t, registry, "p")); n != before {
+		t.Errorf("a refused comment was journaled")
+	}
 
-	if _, err := runE(t, "task", "comment", "a", "Merged: abc", "--project", "p", "--force"); err != nil {
+	out, err := runE(t, "task", "comment", "a", "Merged: abc", "--project", "p", "--force")
+	if err != nil {
 		t.Fatalf("--force comment on completed task failed: %v", err)
+	}
+	if strings.Contains(out, "warning") {
+		t.Errorf("--force still warns:\n%s", out)
 	}
 	if n := len(showComments(t, "p", "a")); n != 1 {
 		t.Errorf("got %d comments after --force, want 1", n)
+	}
+	if recs := journal(t, registry, "p"); len(recs) != before+1 || recs[before].Type != "task.commented" {
+		t.Errorf("forced comment not journaled: %+v", recs[before:])
 	}
 
 	run(t, "task", "new", "b", "--project", "p", "--content", "work")

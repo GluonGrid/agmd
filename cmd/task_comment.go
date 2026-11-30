@@ -42,9 +42,11 @@ Comments are shown, numbered from #1 (oldest), by 'agmd task show' and in
 the web board. --delete <n> removes comment n; a comment by another author
 is refused with "conflict" (status 6) unless you pass --force.
 
-A comment on a completed task is refused with "completed" (status 4): it is
-easily missed. Reopen the task ('agmd task reopen') or file a new task;
---force comments anyway.
+A comment on a completed task is easily missed: reopen the task ('agmd task
+reopen') or file a new task. By default it is stored with a warning on stderr
+(exit 0). With AGMD_COMPLETED_COMMENT=refuse it is refused with "completed"
+(status 4) unless you pass --force. The default becomes "refuse" once the
+callers that comment after completing are updated.
 
 Examples:
   agmd task comment setup-db "Schema migrated, seeding next" --author agent-1
@@ -103,7 +105,8 @@ func runTaskComment(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if task.Status == "completed" && !taskForce {
+	onCompleted := task.Status == "completed"
+	if onCompleted && !taskForce && refuseCompletedComment() {
 		return newTaskError("completed", "completed: reopen it or file a new task. Task '%s' is completed and a comment on it is easily missed: run 'agmd task reopen %s', or file a new task; --force comments anyway", task.Name, task.Name)
 	}
 	comment, err := addTaskComment(reg, projectName, task.ID, author, body)
@@ -111,6 +114,9 @@ func runTaskComment(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	logTaskComment(reg, projectName, task, logActor(comment.Author), comment)
+	if onCompleted && !taskForce {
+		fmt.Fprintf(os.Stderr, "warning: task '%s' is completed; this comment is easily missed. Run 'agmd task reopen %s' to continue the work, or file a new task\n", task.Name, task.Name)
+	}
 	// A comment from the claiming workflow is a sign of life for its claim.
 	assignments, err := loadTaskAssignments(reg, projectName)
 	if err != nil {
@@ -144,6 +150,14 @@ func runTaskComment(cmd *cobra.Command, args []string) error {
 	green := color.New(color.FgGreen).SprintFunc()
 	fmt.Printf("%s Commented on task '%s'\n", green("✓"), task.Name)
 	return nil
+}
+
+// refuseCompletedComment: is a comment on a completed task refused? Opt-in
+// with AGMD_COMPLETED_COMMENT=refuse until the callers that comment after
+// completing (agent-run, ask-service, the orchestrator) are changed; then the
+// default flips to refuse.
+func refuseCompletedComment() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("AGMD_COMPLETED_COMMENT")), "refuse")
 }
 
 func getTaskCommentsPath(reg *registry.Registry, projectName, taskID string) string {

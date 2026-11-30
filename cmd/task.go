@@ -218,7 +218,8 @@ History: every change is journaled; 'agmd log list --task <p>/<t>'.
 
 JSON: --json on every command; errors are one JSON line on stderr.
 Exit codes: 0 ok, 1 other, 2 invalid_input, 3 not_found (also: nothing to
-claim), 4 project_mismatch or completed (comment on a completed task),
+claim), 4 project_mismatch or completed (comment on a completed task,
+only with AGMD_COMPLETED_COMMENT=refuse),
 5 invalid_transition, 6 conflict.
 
 Examples:

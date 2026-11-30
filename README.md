@@ -164,7 +164,7 @@ agmd task status setup-db completed                   # Finish it
 agmd task unassign setup-db                           # Release the claim (back to pending if unfinished)
 ```
 
-`task show` numbers comments from `#1` (oldest). `agmd task comment <task> --delete <n> --author <you>` deletes comment `n`; a comment by another author is refused with `conflict` unless you pass `--force` (for example to remove a personal detail an agent posted). A comment on a completed task is refused with `completed` (exit 4), because it is easily missed: reopen the task with `agmd task reopen`, or file a new task; `--force` comments anyway.
+`task show` numbers comments from `#1` (oldest). `agmd task comment <task> --delete <n> --author <you>` deletes comment `n`; a comment by another author is refused with `conflict` unless you pass `--force` (for example to remove a personal detail an agent posted). A comment on a completed task is easily missed: reopen the task with `agmd task reopen`, or file a new task. By default such a comment is still stored (exit 0) with a warning on stderr. Set `AGMD_COMPLETED_COMMENT=refuse` to refuse it with `completed` (exit 4) unless `--force` is passed. The comment is journaled (`task.commented`) whenever it is stored. The default will flip to `refuse` once the callers that comment after completing (agent-run's job release and merge follow-up, ask-service's human-clear and app comments, the orchestrator's "complete, then comment who did it" rule) are updated, step 6 of the tracking design.
 
 `next --claim` atomically picks the highest-priority agent task (never a [human task](#human-tasks)) that is ready and unassigned, assigns it to the workflow and marks it `in_progress`; two agents never get the same task. If the workflow already holds an unfinished task, that task is returned instead (`"action":"resume"`), so a restarted agent picks up where it left off. Without `--claim`, `agmd task next` only shows the next task.
 
@@ -193,7 +193,7 @@ Every `agmd task` command takes `--json`. Errors are printed to stderr as `{"err
 | `invalid_input` | 2 | Bad arguments |
 | `not_found` | 3 | No such task, or nothing ready for `next` |
 | `project_mismatch` | 4 | Task reference names another project |
-| `completed` | 4 | `task comment` on a completed task (reopen it or file a new task; `--force` comments anyway) |
+| `completed` | 4 | `task comment` on a completed task, only with `AGMD_COMPLETED_COMMENT=refuse` (reopen it or file a new task; `--force` comments anyway) |
 | `invalid_transition` | 5 | Status change not allowed (leaving completed other than by `reopen`, or reopening a task that isn't completed) |
 | `conflict` | 6 | Task already assigned to another workflow (`assign --force` takes it over), a task for the human, or a reopen refused because a dependent was already claimed, started or completed |
 

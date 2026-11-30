@@ -196,6 +196,9 @@ func statusOrUpdate(c *taskChange, task *Task) string {
 // number and author, not its text (that stays in the task's comments).
 func logTaskComment(reg *registry.Registry, project string, task *Task, actor string, comment taskComment) {
 	data := map[string]any{"author": comment.Author}
+	if task.Status == "completed" {
+		data["task_completed"] = true // counted before the guard becomes the default
+	}
 	if comments, err := loadTaskComments(reg, project, task.ID); err == nil {
 		data["n"] = len(comments)
 	}
