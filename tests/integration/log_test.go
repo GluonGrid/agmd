@@ -306,7 +306,7 @@ func TestLogAdd_SameKeyTwiceWritesOneRecord(t *testing.T) {
 	if third, err := runE(t, args...); err != nil || strings.TrimSpace(third) != strings.TrimSpace(first) {
 		t.Fatalf("after losing keys.idx: %q, %v", third, err)
 	}
-	if idx := readFile(t, filepath.Join(registry, "log", "agents", "keys.idx")); idx != "mr.merged:agents!84\t"+e.ID+"\n" {
+	if idx := readFile(t, filepath.Join(registry, "log", "agents", "keys.idx")); idx != "#agmd-keys 2\nmr.merged:agents!84\t"+e.ID+"\tagents/android-intent-view\n@mr.merged:mr:agents!84\t"+e.ID+"\tagents/android-intent-view\t\n" {
 		t.Fatalf("rebuilt keys.idx = %q", idx)
 	}
 	// Another key is a new record; the same key in another project too.
@@ -358,7 +358,7 @@ func TestLogAdd_KeyMissingAfterACrashSurvivesAnUnkeyedWrite(t *testing.T) {
 	// A record without a key comes next: it must add k2 to the index first.
 	run(t, "log", "add", "--type", "job.started")
 	idx := readFile(t, filepath.Join(registry, "log", "_", "keys.idx"))
-	if !strings.Contains(idx, "k2\tev-01M8P5GQGHC6C5\n") {
+	if !strings.Contains(idx, "k2\tev-01M8P5GQGHC6C5\t/\n") {
 		t.Fatalf("keys.idx after an unkeyed write = %q", idx)
 	}
 	out, err := runE(t, "log", "add", "--type", "job.ended", "--key", "k2")

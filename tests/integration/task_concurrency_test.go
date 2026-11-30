@@ -591,7 +591,7 @@ func TestLogConcurrency_ParallelAddsLoseNoLine(t *testing.T) {
 	if beats != n/2 || comments != n/2 || len(ids) != len(recs) {
 		t.Fatalf("%d beats, %d comments, %d distinct ids of %d records; want %d each", beats, comments, len(ids), len(recs), n/2)
 	}
-	if idx := strings.Count(readFile(t, filepath.Join(registry, "log", "p", "keys.idx")), "\n"); idx != n/2 {
+	if idx := strings.Count(readFile(t, filepath.Join(registry, "log", "p", "keys.idx")), "\n"); idx != n/2+1 { // and the header
 		t.Fatalf("keys.idx has %d lines, want %d", idx, n/2)
 	}
 }

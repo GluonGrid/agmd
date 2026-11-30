@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -46,10 +47,14 @@ type ruleEvent struct {
 
 // ruleState is the task as the rules see it.
 type ruleState struct {
-	task      *Task
-	holder    string // workflow holding the claim of an open task; "" free
-	holderAge time.Time
-	stale     bool // the claim has had no sign of life for the claim TTL
+	task     *Task
+	holder   string // workflow holding the claim of an open task; "" free
+	stale    bool   // the claim has had no sign of life for the claim TTL
+	comments []string
+	// ended: the job or merge request of the event already ended ("already
+	// merged", ...), read from the journal for job.queued, mr.opened and
+	// mr.reviewed. A terminal event wins over a later non-terminal one.
+	ended string
 }
 
 // ruleOutcome is what a rule does. The zero value does nothing.
@@ -60,6 +65,7 @@ type ruleOutcome struct {
 	beat    string  // refresh every claim of this workflow
 	comment string
 	refused string // the rule refuses: why
+	skipped string // the job or request already ended: why (rule.skipped, exit 0)
 	nothing string // why the rule does nothing (for output and rule.would)
 }
 
@@ -177,8 +183,28 @@ func refusedHuman(t *Task) string {
 	return fmt.Sprintf("task '%s' is for the human: agents can't be assigned to it", t.Name)
 }
 
+// skippedEnded: the event came after the end of its job or request.
+func skippedEnded(ev *ruleEvent, st ruleState) (ruleOutcome, bool) {
+	if st.ended == "" {
+		return ruleOutcome{}, false
+	}
+	return ruleOutcome{skipped: ev.rec.Ref + " " + st.ended}, true
+}
+
+func hasCommentText(st ruleState, body string) bool {
+	for _, c := range st.comments {
+		if c == body {
+			return true
+		}
+	}
+	return false
+}
+
 func ruleJobQueued(ev *ruleEvent, st ruleState) ruleOutcome {
 	wf := jobWorkflow(ev.job)
+	if out, ok := skippedEnded(ev, st); ok {
+		return out
+	}
 	switch {
 	case st.task.Status == "completed":
 		return ruleOutcome{refused: refusedCompleted}
@@ -213,13 +239,16 @@ func ruleJobEnded(ev *ruleEvent, st ruleState) ruleOutcome {
 }
 
 func ruleMROpened(ev *ruleEvent, st ruleState) ruleOutcome {
+	if out, ok := skippedEnded(ev, st); ok {
+		return out
+	}
 	switch {
 	case st.task.Status == "completed":
 		return ruleOutcome{refused: refusedCompleted}
 	case st.task.Human:
 		return ruleOutcome{refused: refusedHuman(st.task)}
 	case ev.isHoldOfThisMR(st.holder):
-		return ruleOutcome{nothing: "already held by " + st.holder}
+		return alreadyHeld(st)
 	}
 	state, words := "in-review", "In review"
 	if !dataBool(ev.data, "review", true) {
@@ -229,15 +258,27 @@ func ruleMROpened(ev *ruleEvent, st ruleState) ruleOutcome {
 		comment: words + ": " + ev.url}
 }
 
+// alreadyHeld: the hold is in place; a hold whose status was not saved (a
+// failure between the two writes) gets in_progress.
+func alreadyHeld(st ruleState) ruleOutcome {
+	if st.task.Status != "in_progress" {
+		return ruleOutcome{record: "task.claimed", status: "in_progress"}
+	}
+	return ruleOutcome{nothing: "already held by " + st.holder}
+}
+
 func ruleMRReviewed(ev *ruleEvent, st ruleState) ruleOutcome {
 	wait := mrHold("merge-wait", ev.repo, ev.mr)
+	if out, ok := skippedEnded(ev, st); ok {
+		return out
+	}
 	switch {
 	case st.task.Status == "completed":
 		return ruleOutcome{refused: refusedCompleted}
 	case st.task.Human:
 		return ruleOutcome{refused: refusedHuman(st.task)}
 	case st.holder == wait:
-		return ruleOutcome{nothing: "already held by " + wait}
+		return alreadyHeld(st)
 	case st.holder != "" && !ev.isHoldOfThisMR(st.holder) && !st.stale:
 		// A job (or another request) works on it: it gives it back when it ends.
 		return ruleOutcome{nothing: "held by " + st.holder + ": left alone"}
@@ -252,10 +293,21 @@ func ruleMRReviewed(ev *ruleEvent, st ruleState) ruleOutcome {
 }
 
 func ruleMRMerged(ev *ruleEvent, st ruleState) ruleOutcome {
+	comment := "Merged: " + ev.url
 	if st.task.Status == "completed" {
-		return ruleOutcome{refused: refusedCompleted}
+		return repeatOnCompleted(st, comment)
 	}
-	return completeOutcome(st, "Merged: "+ev.url)
+	return completeOutcome(st, comment)
+}
+
+// repeatOnCompleted: a terminal event again (another key, a retry) on a task
+// it already completed, told by its comment, is journal-only; anything
+// else on a completed task is refused.
+func repeatOnCompleted(st ruleState, comment string) ruleOutcome {
+	if hasCommentText(st, comment) {
+		return ruleOutcome{nothing: "already applied: in the journal only"}
+	}
+	return ruleOutcome{refused: refusedCompleted}
 }
 
 func ruleMRClosed(ev *ruleEvent, st ruleState) ruleOutcome {
@@ -273,9 +325,6 @@ func ruleDecisionAnswered(ev *ruleEvent, st ruleState) ruleOutcome {
 	if !dataBool(ev.data, "settles", false) {
 		return ruleOutcome{nothing: "the decision does not settle the task (data.settles)"}
 	}
-	if st.task.Status == "completed" {
-		return ruleOutcome{refused: refusedCompleted}
-	}
 	answer := dataString(ev.data, "answer")
 	if answer == "" {
 		answer = ev.rec.Why
@@ -283,6 +332,9 @@ func ruleDecisionAnswered(ev *ruleEvent, st ruleState) ruleOutcome {
 	comment := "Decision answered"
 	if answer != "" {
 		comment += ": " + answer
+	}
+	if st.task.Status == "completed" {
+		return repeatOnCompleted(st, comment)
 	}
 	return completeOutcome(st, comment)
 }
@@ -322,6 +374,7 @@ type ruleResult struct {
 	Task    string         `json:"task"`
 	Shadow  bool           `json:"shadow,omitempty"`
 	Refused string         `json:"refused,omitempty"`
+	Skipped string         `json:"skipped,omitempty"`
 	Nothing string         `json:"nothing,omitempty"`
 	Before  map[string]any `json:"before,omitempty"`
 	After   map[string]any `json:"after,omitempty"`
@@ -345,15 +398,25 @@ func loadRuleState(reg *registry.Registry, project string, task *Task, now time.
 		}
 		st.stale = claimIsStale(a, ttl, now)
 	}
+	comments, err := loadTaskComments(reg, project, task.ID)
+	if err != nil {
+		return st, nil, err
+	}
+	for _, c := range comments {
+		st.comments = append(st.comments, c.Body)
+	}
 	return st, assignments, nil
 }
+
+// endsChecked: the events whose job or request may already have ended.
+var endsChecked = map[string]bool{"job.queued": true, "mr.opened": true, "mr.reviewed": true}
 
 // planRule runs the rule on the task as it is and says what it would do,
 // with the fields it would change before and after.
 func planRule(ev *ruleEvent, st ruleState, rule ruleFunc) (ruleOutcome, *ruleResult) {
 	out := rule(ev, st)
-	res := &ruleResult{Rule: ev.rec.Type, Task: st.task.Name, Refused: out.refused, Nothing: out.nothing, Beat: out.beat}
-	if out.refused != "" {
+	res := &ruleResult{Rule: ev.rec.Type, Task: st.task.Name, Refused: out.refused, Skipped: out.skipped, Nothing: out.nothing, Beat: out.beat}
+	if out.refused != "" || out.skipped != "" {
 		return out, res
 	}
 	res.Comment = out.comment
@@ -467,6 +530,11 @@ func formatRuleResult(res *ruleResult) string {
 			return prefix + "refuse (" + res.Refused + ")"
 		}
 		return "refused: " + res.Task + ": " + res.Refused
+	case res.Skipped != "":
+		if res.Shadow {
+			return prefix + "skip (" + res.Skipped + ")"
+		}
+		return "skipped: " + res.Task + ": " + res.Skipped
 	case res.Nothing != "":
 		return prefix + "nothing to do (" + res.Nothing + ")"
 	}
@@ -513,20 +581,30 @@ func addEventWithRule(reg *registry.Registry, rec *logRecord, task *Task, data m
 	if err != nil {
 		return "", false, nil, err
 	}
+	if endsChecked[rec.Type] {
+		ends, err := findLogEnds(filepath.Join(getLogRoot(reg), logDirName(rec)), rec.Ref, shadow)
+		if err != nil {
+			return "", false, nil, err
+		}
+		st.ended = endedBefore(ends, dataString(data, "at"))
+	}
 	out, res := planRule(ev, st, rule)
 	rec.ID = newLogID(now)
 
-	if shadow || out.refused != "" {
+	if shadow || out.refused != "" || out.skipped != "" {
 		id, repeat, err := writeLogRecord(reg, rec)
 		if err != nil || repeat {
 			return id, repeat, nil, err
 		}
 		typ := "rule.refused"
-		if shadow {
+		switch {
+		case shadow:
 			typ, res.Shadow = "rule.would", true
+		case out.skipped != "":
+			typ = "rule.skipped"
 		}
 		writeRuleRecord(reg, typ, rec, res)
-		if !shadow {
+		if !shadow && out.refused != "" {
 			return id, false, res, newTaskError("rule_refused", "rule refused: %s on %s: %s", rec.Type, task.Name, out.refused)
 		}
 		return id, false, res, nil
@@ -541,7 +619,8 @@ func addEventWithRule(reg *registry.Registry, rec *logRecord, task *Task, data m
 	return id, repeat, res, err
 }
 
-// writeRuleRecord writes rule.refused or rule.would for the event rec.
+// writeRuleRecord writes rule.refused, rule.skipped or rule.would for the
+// event rec.
 // rule.* records trigger no rule.
 func writeRuleRecord(reg *registry.Registry, typ string, rec *logRecord, res *ruleResult) {
 	data := map[string]any{"event": rec.ID, "rule": rec.Type}
@@ -550,6 +629,9 @@ func writeRuleRecord(reg *registry.Registry, typ string, rec *logRecord, res *ru
 	case res.Refused != "":
 		data["refused"] = res.Refused
 		why = res.Refused
+	case res.Skipped != "":
+		data["skipped"] = res.Skipped
+		why = res.Skipped
 	case res.Nothing != "":
 		data["nothing"] = res.Nothing
 	}

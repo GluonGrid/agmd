@@ -87,7 +87,9 @@ Rules (an event with --task changes the task, in the same lock):
   mr.closed          release this request's hold, comment
   decision.answered  with data.settles=true: completed, comment the answer
   deploy.*           comment on an open task (a completed one: journal only)
-A rule that would change or comment a completed task is refused.
+A rule that would change or comment a completed task is refused; the same
+terminal event again (another key) is journal-only. job.queued, mr.opened
+and mr.reviewed after the end of their job or request: rule.skipped, exit 0.
 --shadow writes rule.would and changes nothing.`,
 }
 
@@ -96,9 +98,11 @@ var logAddCmd = &cobra.Command{
 	Short: "Report an event; prints its id",
 	Long: `Report an outside event to the journal and print its id.
 
---key is the idempotency key: when that project's journal already holds it,
-nothing is written and the first record's id is printed (exit 0). Keys are
-kept for good. --actor defaults to $AGMD_ACTOR, else "cli". The turn id is
+--key is the idempotency key, per task: when that project's journal already
+holds it for the same task, nothing is written and the first record's id is
+printed (exit 0). The same key for two tasks applies to each once. A
+--shadow report keeps its key apart: the live report of the same event still
+runs. Keys are kept for good. --actor defaults to $AGMD_ACTOR, else "cli". The turn id is
 read from $AGMD_TURN_FILE (ignored when older than 6 hours). --why and
 --data pass through the word list of $AGMD_REDACT.
 
@@ -219,6 +223,10 @@ func runLogAdd(cmd *cobra.Command, args []string) error {
 		Ref:     strings.TrimSpace(logRef),
 		Why:     strings.TrimSpace(logWhy),
 		Data:    data,
+		Shadow:  logShadow,
+	}
+	if reservedKey(rec.Key) {
+		return newTaskError("invalid_input", "--key must not start with '%s' or '%s' (agmd's own index lines)", logEndPrefix, logShadowPrefix)
 	}
 	if a := strings.TrimSpace(logActorF); a != "" {
 		rec.Actor = a

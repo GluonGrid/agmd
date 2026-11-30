@@ -29,7 +29,10 @@ concurrent processes.
   then the journal lock; never take a project lock while holding a journal
   lock.
 - The rules (`cmd/log_rules.go`) run in `log add` under the project lock,
-  after `lookupLogKey`: a repeated key runs no rule. A rule decides on the
+  after `lookupLogKey`: a repeated key runs no rule. Keys are per (key,
+  project, task); `keys.idx` (`cmd/log_index.go`) also holds the ends of
+  jobs and requests, which `findLogEnds` reads so an end wins over a late
+  start (`rule.skipped`). Shadow lines carry `shadow:`. A rule decides on the
   task's state only (`ruleFunc` reads, `applyRule` writes), makes its
   change before the event is written, and records it as a `task.*` record
   with `data.event`. A rule that would change or comment a completed task
@@ -105,6 +108,8 @@ in one locked step; never leave a replaced task open.
   record ids, turn id
 - `cmd/log_task.go` — `beginTaskChange`/`commit`: the `task.*` record of a
   change (snapshot before, diff after)
+- `cmd/log_index.go` — `keys.idx`: per-task keys, ends of jobs and
+  requests, shadow keys, crash repair, rebuild of an old index
 - `cmd/log_rules.go` — the rules of `log add` (event -> task change, the
   completed-task guard, `--shadow`)
 - `cmd/log_redact.go` — `$AGMD_REDACT` word list for `why` and `data`

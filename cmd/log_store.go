@@ -21,7 +21,7 @@ import (
 //	~/.agmd/log/<project>/<YYYY-MM>.jsonl   one record per line
 //	~/.agmd/log/_/<YYYY-MM>.jsonl           records without a project
 //	~/.agmd/log/_turn/<YYYY-MM>.jsonl       turn.* records
-//	~/.agmd/log/<dir>/keys.idx              "<key>\t<id>" per line
+//	~/.agmd/log/<dir>/keys.idx              the key index (log_index.go)
 //
 // writeLogRecord takes the journal's own lock (log/<dir>/.lock). Callers that
 // changed a task hold the project lock while they write, so the order is
@@ -51,6 +51,7 @@ type logRecord struct {
 	Why         string          `json:"why,omitempty"`
 	Data        json.RawMessage `json:"data,omitempty"`
 	TaskMissing bool            `json:"task_missing,omitempty"`
+	Shadow      bool            `json:"shadow,omitempty"` // reported with --shadow: its key is kept apart
 }
 
 func getLogRoot(reg *registry.Registry) string {
@@ -107,7 +108,7 @@ func writeLogRecord(reg *registry.Registry, rec *logRecord) (id string, repeat b
 		return "", false, err
 	}
 	if rec.Key != "" {
-		first, found, err := findLogKey(dir, rec.Key)
+		first, found, err := findLogKey(dir, rec.indexKey(), rec.scope())
 		if err != nil {
 			return "", false, err
 		}
@@ -138,19 +139,19 @@ func writeLogRecord(reg *registry.Registry, rec *logRecord) (id string, repeat b
 	if err := appendLine(path, line); err != nil {
 		return "", false, fmt.Errorf("failed to write journal: %w", err)
 	}
-	if rec.Key != "" {
-		// The journal is written first: a crash before this line leaves the
-		// key out of the index, and the next write of this folder, keyed or
-		// not, adds it back from the journal's last record (repairLogDir).
-		if err := appendKeyLine(dir, rec.Key, rec.ID); err != nil {
+	// The journal is written first: a crash before the index lines leaves
+	// them out, and the next write of this folder, keyed or not, adds them
+	// back from the journal's last record (repairLogDir).
+	if lines := rec.indexLines(); len(lines) > 0 {
+		if err := appendIndexLines(dir, lines); err != nil {
 			return "", false, fmt.Errorf("failed to write key index: %w", err)
 		}
 	}
 	return rec.ID, false, nil
 }
 
-// lookupLogKey tells whether key is already in the journal rec would be
-// written to, and the first record's id. `log add` asks it before a rule
+// lookupLogKey tells whether rec's key is already in its journal for the
+// same task (and the same mode: live or shadow), and the first record's id. `log add` asks it before a rule
 // runs, so a repeat changes nothing. The caller holds the project lock, so
 // no other rule can write the key in between.
 func lookupLogKey(reg *registry.Registry, rec *logRecord) (string, bool, error) {
@@ -169,53 +170,7 @@ func lookupLogKey(reg *registry.Registry, rec *logRecord) (string, bool, error) 
 	if err := repairLogDir(dir); err != nil {
 		return "", false, err
 	}
-	return findLogKey(dir, rec.Key)
-}
-
-// repairLogDir runs before every read of keys and every append, under the
-// journal lock, and reads only the ends of the files:
-//   - a last journal line without its newline (a crash in the middle of an
-//     append) gets its newline when it is a whole record, else it is cut off;
-//   - a torn last line of keys.idx is cut off;
-//   - a keyed last record whose key is not the index's last line (a crash
-//     between the two writes) gets its index line.
-//
-// Checking on every write, not only on keyed ones, keeps the gap from
-// sliding back behind a record without a key.
-func repairLogDir(dir string) error {
-	newest := newestJournalFile(dir)
-	if newest == "" {
-		return nil
-	}
-	if err := repairJournalTail(newest); err != nil {
-		return fmt.Errorf("failed to repair journal: %w", err)
-	}
-	keysPath := filepath.Join(dir, logKeysFile)
-	if err := repairTail(keysPath, nil); err != nil {
-		return fmt.Errorf("failed to repair key index: %w", err)
-	}
-	last, err := lastJournalRecord(newest)
-	if err != nil {
-		return err
-	}
-	if last == nil || last.Key == "" || strings.ContainsAny(last.Key, "\t\n\r") {
-		return nil
-	}
-	if _, err := os.Stat(keysPath); os.IsNotExist(err) {
-		_, err := rebuildLogKeys(dir) // holds the last record's key too
-		return err
-	}
-	lastLine, err := readLastLine(keysPath)
-	if err != nil {
-		return err
-	}
-	if key, _, _ := strings.Cut(string(lastLine), "\t"); key == last.Key {
-		return nil
-	}
-	if err := appendLine(keysPath, []byte(last.Key+"\t"+last.ID)); err != nil {
-		return fmt.Errorf("failed to write key index: %w", err)
-	}
-	return nil
+	return findLogKey(dir, rec.indexKey(), rec.scope())
 }
 
 // appendLine appends one line in a single write. Only callers holding the
@@ -232,12 +187,6 @@ func appendLine(path string, line []byte) error {
 		return err
 	}
 	return f.Close()
-}
-
-// appendKeyLine adds a key to the index; repairLogDir has cut a torn last
-// line before.
-func appendKeyLine(dir, key, id string) error {
-	return appendLine(filepath.Join(dir, logKeysFile), []byte(key+"\t"+id))
 }
 
 // journalFiles lists a log folder's month files, oldest first.
@@ -335,59 +284,6 @@ func lastLineStart(f *os.File, size int64) (int64, error) {
 		end = start
 	}
 	return 0, nil
-}
-
-// findLogKey looks key up in a folder's index, rebuilt from the journal
-// when it is missing. The caller holds the journal lock and ran
-// repairLogDir. The index is a few lines per key; the months are not read.
-func findLogKey(dir, key string) (string, bool, error) {
-	path := filepath.Join(dir, logKeysFile)
-	f, err := os.Open(path)
-	if os.IsNotExist(err) {
-		keys, err := rebuildLogKeys(dir)
-		if err != nil {
-			return "", false, err
-		}
-		id, ok := keys[key]
-		return id, ok, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 1<<20)
-	prefix := key + "\t"
-	for sc.Scan() {
-		if line := sc.Text(); strings.HasPrefix(line, prefix) {
-			return line[len(prefix):], true, nil
-		}
-	}
-	return "", false, sc.Err()
-}
-
-func rebuildLogKeys(dir string) (map[string]string, error) {
-	keys := map[string]string{}
-	var lines []string
-	for _, file := range journalFiles(dir) {
-		recs, _, err := readJournalFile(file)
-		if err != nil {
-			return nil, err
-		}
-		for _, rec := range recs {
-			if rec.Key == "" || strings.ContainsAny(rec.Key, "\t\n\r") {
-				continue
-			}
-			if _, seen := keys[rec.Key]; !seen {
-				keys[rec.Key] = rec.ID
-				lines = append(lines, rec.Key+"\t"+rec.ID+"\n")
-			}
-		}
-	}
-	if err := writeFileAtomic(filepath.Join(dir, logKeysFile), []byte(strings.Join(lines, "")), 0o644); err != nil {
-		return nil, fmt.Errorf("failed to rebuild key index: %w", err)
-	}
-	return keys, nil
 }
 
 // lastJournalRecord reads only the last line of a month file (its tail is

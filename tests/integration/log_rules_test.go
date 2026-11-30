@@ -198,11 +198,11 @@ func TestLogRules_JobEndedReleasesOnlyItsOwnClaim(t *testing.T) {
 	requireState(t, ruleTaskState{Status: "pending", Comments: []string{"Released: job 20261130-1 ended failed"}})
 
 	// Another job's end leaves a claim alone.
-	mustEvent(t, "job.queued", jobRef...)
+	mustEvent(t, "job.queued", "--ref", "job:20261130-2")
 	w.next("task.claimed", "job.queued")
 	mustEvent(t, "job.ended", "--ref", "job:20261130-9")
 	w.next("job.ended")
-	requireState(t, ruleTaskState{Status: "in_progress", Workflow: "job-20261130-1", Comments: []string{"Released: job 20261130-1 ended failed"}})
+	requireState(t, ruleTaskState{Status: "in_progress", Workflow: "job-20261130-2", Comments: []string{"Released: job 20261130-1 ended failed"}})
 }
 
 func TestLogRules_MROpenedHolds(t *testing.T) {
@@ -264,8 +264,13 @@ func TestLogRules_MRMergedCompletes(t *testing.T) {
 		t.Fatalf("repeat printed %q, want %s", again, recs[1].ID)
 	}
 	w.next()
-	// Applied twice (no key): the completed guard refuses, nothing changes.
-	_, err := event(t, "mr.merged", mrRef...)
+	// The same merge again under a new key (a retry): journal only, exit 0.
+	if out := mustEvent(t, "mr.merged", append(mrRef, "--key", "mr.merged:agents!84:retry")...); !strings.Contains(out, "already applied") {
+		t.Fatalf("retried merge output = %q", out)
+	}
+	w.next("mr.merged")
+	// Another merge on the completed task: refused, nothing changes.
+	_, err := event(t, "mr.merged", "--ref", "mr:agents!85")
 	requireCode(t, err, "rule_refused", 5)
 	w.next("mr.merged", "rule.refused")
 	requireState(t, ruleTaskState{Status: "completed", Comments: []string{"In review: https://forge/mr/84", "Merged: https://forge/mr/84"}})
@@ -275,16 +280,22 @@ func TestLogRules_MRClosedReleasesTheHold(t *testing.T) {
 	_, w := ruleSetup(t)
 	mustEvent(t, "mr.opened", mrRef...)
 	w.next("task.claimed", "mr.opened")
-	mustEvent(t, "mr.closed", mrRef...)
+	closed := []string{"--ref", "mr:agents!84", "--data", `{"url":"https://forge/mr/84","at":"2026-11-30T10:00:00Z"}`}
+	mustEvent(t, "mr.closed", closed...)
 	w.next("task.released", "mr.closed")
 	want := ruleTaskState{Status: "pending", Comments: []string{"In review: https://forge/mr/84", "Closed, not merged: https://forge/mr/84"}}
 	requireState(t, want)
-	mustEvent(t, "mr.closed", mrRef...)
+	mustEvent(t, "mr.closed", closed...)
 	w.next("mr.closed")
 	requireState(t, want)
 
-	// Opened again (a new key, as the forge's time differs): held again.
-	mustEvent(t, "mr.opened", append(mrRef, "--key", "mr.opened:agents!84:t2")...)
+	// A late open of the closed request (no newer forge time): skipped.
+	mustEvent(t, "mr.opened", append(mrRef, "--key", "mr.opened:agents!84:late")...)
+	w.next("mr.opened", "rule.skipped")
+	requireState(t, want)
+	// Opened again on the forge after the close (data.at is newer): held again.
+	mustEvent(t, "mr.opened", "--ref", "mr:agents!84", "--key", "mr.opened:agents!84:t2",
+		"--data", `{"url":"https://forge/mr/84","at":"2026-11-30T11:00:00Z"}`)
 	w.next("task.claimed", "mr.opened")
 	if st := ruleState(t, "p", "a"); st.Workflow != "in-review-agents-mr84" || st.Comments[2] != "In review: https://forge/mr/84" {
 		t.Fatalf("after reopening the request: %s", st)
@@ -321,7 +332,11 @@ func TestLogRules_DecisionAnsweredSettles(t *testing.T) {
 	mustEvent(t, "decision.answered", "--data", `{"settles":true,"answer":"Approve"}`)
 	w.next("task.status", "decision.answered")
 	requireState(t, ruleTaskState{Status: "completed", Comments: []string{"Decision answered: Approve"}})
-	_, err := event(t, "decision.answered", "--data", `{"settles":true,"answer":"Approve"}`)
+	// The same answer again: already applied, journal only.
+	mustEvent(t, "decision.answered", "--data", `{"settles":true,"answer":"Approve"}`)
+	w.next("decision.answered")
+	// Another answer on the completed task: refused.
+	_, err := event(t, "decision.answered", "--data", `{"settles":true,"answer":"Decline"}`)
 	requireCode(t, err, "rule_refused", 5)
 	w.next("decision.answered", "rule.refused")
 }
@@ -352,10 +367,11 @@ func TestLogRules_CompletedTaskGuard(t *testing.T) {
 	run(t, "task", "status", "a", "completed", "--project", "p")
 	w.next("task.status")
 	refused := map[string][]string{
-		"job.queued":        jobRef,
-		"mr.opened":         mrRef,
-		"mr.reviewed":       mrRef,
-		"mr.merged":         mrRef,
+		"job.queued": jobRef,
+		// Each its own request: a merge would make a later open a skip.
+		"mr.opened":         {"--ref", "mr:agents!1"},
+		"mr.reviewed":       {"--ref", "mr:agents!2"},
+		"mr.merged":         {"--ref", "mr:agents!3"},
 		"decision.answered": {"--data", `{"settles":true}`},
 	}
 	for typ, args := range refused {
@@ -443,8 +459,9 @@ func TestLogRules_OwnRecordsTriggerNoRule(t *testing.T) {
 	mustEvent(t, "mr.opened", append(mrRef, "--shadow")...)
 	mustEvent(t, "mr.opened", mrRef...)
 	mustEvent(t, "mr.merged", mrRef...)
-	_, err := event(t, "mr.merged", mrRef...)
+	_, err := event(t, "mr.merged", "--ref", "mr:agents!85")
 	requireCode(t, err, "rule_refused", 5)
+	mustEvent(t, "mr.reviewed", mrRef...) // rule.skipped
 	all := journal(t, registry, "p")
 	w.seen = len(all)
 	before := ruleState(t, "p", "a")
@@ -501,4 +518,168 @@ func TestLogRules_OrderPairsEndInTheSameState(t *testing.T) {
 			t.Errorf("%s: %s in one order, %s in the other", p.name, ends[0], ends[1])
 		}
 	}
+}
+
+// Review of PR 13, probe 1: job.ended before job.queued (the queued event
+// sat in an outbox). The end wins: the late queue is skipped, exit 0.
+func TestLogRules_JobQueuedAfterItsEndIsSkipped(t *testing.T) {
+	_, w := ruleSetup(t)
+	mustEvent(t, "job.ended", "--ref", "job:J1", "--key", "job.ended:J1:failed")
+	w.next("job.ended")
+	out := mustEvent(t, "job.queued", "--ref", "job:J1", "--key", "job.queued:J1")
+	if !strings.Contains(out, "skipped: a: job:J1 already ended") {
+		t.Fatalf("output = %q", out)
+	}
+	recs := w.next("job.queued", "rule.skipped")
+	if recs[1].Data["event"] != recs[0].ID || recs[1].Why != "job:J1 already ended" {
+		t.Fatalf("rule.skipped = %+v", recs[1])
+	}
+	requireState(t, ruleTaskState{Status: "pending"})
+	// Another job is not affected.
+	mustEvent(t, "job.queued", "--ref", "job:J2")
+	w.next("task.claimed", "job.queued")
+}
+
+// Review of PR 13, probe 2 (and 4): a review or an open that comes after
+// the request was closed or merged puts no hold on it.
+func TestLogRules_MREventsAfterTheEndAreSkipped(t *testing.T) {
+	_, w := ruleSetup(t)
+	mustEvent(t, "mr.opened", "--ref", "mr:r!5", "--key", "mr.opened:r!5:t1")
+	mustEvent(t, "mr.closed", "--ref", "mr:r!5", "--key", "mr.closed:r!5:t2")
+	w.next("task.claimed", "mr.opened", "task.released", "mr.closed")
+	out := mustEvent(t, "mr.reviewed", "--ref", "mr:r!5", "--key", "mr.reviewed:r!5:RJ")
+	if !strings.Contains(out, "skipped: a: mr:r!5 already closed") {
+		t.Fatalf("output = %q", out)
+	}
+	w.next("mr.reviewed", "rule.skipped")
+	requireState(t, ruleTaskState{Status: "pending", Comments: []string{"In review: mr:r!5", "Closed, not merged: mr:r!5"}})
+
+	// Merged before opened: the open is skipped, not refused.
+	run(t, "task", "new", "e", "--project", "p", "--content", "x")
+	w.next("task.created")
+	run(t, "log", "add", "--type", "mr.merged", "--project", "p", "--task", "e", "--ref", "mr:r!7", "--key", "mr.merged:r!7")
+	w.next("task.status", "mr.merged")
+	out, err := runE(t, "log", "add", "--type", "mr.opened", "--project", "p", "--task", "e", "--ref", "mr:r!7", "--key", "mr.opened:r!7:t")
+	if err != nil || !strings.Contains(out, "mr:r!7 already merged") {
+		t.Fatalf("open after merge = %q, %v", out, err)
+	}
+	w.next("mr.opened", "rule.skipped")
+	// In shadow, a shadow end counts too.
+	mustEvent(t, "job.ended", "--ref", "job:S1", "--shadow")
+	w.next("job.ended", "rule.would")
+	if out := mustEvent(t, "job.queued", "--ref", "job:S1", "--shadow"); !strings.Contains(out, "would: a: skip (job:S1 already ended)") {
+		t.Fatalf("shadow output = %q", out)
+	}
+	// A shadow end does not skip a live event.
+	mustEvent(t, "job.queued", "--ref", "job:S1")
+}
+
+// Review of PR 13, probe 3: idempotency is per (key, project, task). An
+// MR with two tasks, both reported with the design's key: both settled.
+func TestLogRules_SameKeyForTwoTasksSettlesBoth(t *testing.T) {
+	registry, w := ruleSetup(t)
+	run(t, "task", "new", "c", "--project", "p", "--content", "x")
+	run(t, "task", "new", "d", "--project", "p", "--content", "x")
+	w.next("task.created", "task.created")
+	for _, task := range []string{"c", "d"} {
+		run(t, "log", "add", "--type", "mr.opened", "--project", "p", "--task", task, "--ref", "mr:r!6", "--key", "mr.opened:r!6:t1")
+	}
+	for _, task := range []string{"c", "d"} {
+		if _, err := runE(t, "log", "add", "--type", "mr.merged", "--project", "p", "--task", task, "--ref", "mr:r!6", "--key", "mr.merged:r!6"); err != nil {
+			t.Fatalf("merge of %s: %v", task, err)
+		}
+	}
+	for _, task := range []string{"c", "d"} {
+		if st := ruleState(t, "p", task); st.Status != "completed" || st.Workflow != "" {
+			t.Fatalf("%s = %s, want completed and free", task, st)
+		}
+	}
+	// Each (key, task) still applies once.
+	out := run(t, "log", "add", "--type", "mr.merged", "--project", "p", "--task", "d", "--ref", "mr:r!6", "--key", "mr.merged:r!6")
+	if strings.Contains(out, "refused") || strings.Contains(out, " ") {
+		t.Fatalf("repeat for d = %q, want the first id only", out)
+	}
+	n := 0
+	for _, r := range journal(t, registry, "p") {
+		if r.Type == "mr.merged" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("%d mr.merged records, want 2", n)
+	}
+}
+
+// A shadow report does not use up the key: the live report of the same
+// event still runs, and a shadow repeat is still a repeat.
+func TestLogRules_ShadowKeepsTheKeyFree(t *testing.T) {
+	_, w := ruleSetup(t)
+	args := append(mrRef, "--key", "mr.merged:agents!84")
+	first := mustEvent(t, "mr.merged", append(args, "--shadow")...)
+	w.next("mr.merged", "rule.would")
+	again := mustEvent(t, "mr.merged", append(args, "--shadow")...)
+	if strings.TrimSpace(again) != strings.Fields(first)[0] {
+		t.Fatalf("shadow repeat = %q, first %q", again, first)
+	}
+	w.next()
+	out := mustEvent(t, "mr.merged", args...)
+	if !strings.Contains(out, "a: pending -> completed") {
+		t.Fatalf("live after shadow = %q", out)
+	}
+	recs := w.next("task.status", "mr.merged")
+	if recs[1].Key != "mr.merged:agents!84" {
+		t.Fatalf("live record = %+v", recs[1])
+	}
+}
+
+// Minor note of the review: a hold in place without in_progress (a failure
+// between the claim and the status) gets in_progress, without a comment.
+func TestLogRules_AlreadyHeldSetsInProgress(t *testing.T) {
+	_, w := ruleSetup(t)
+	for _, c := range []struct{ hold, typ string }{
+		{"in-review-agents-mr84", "mr.opened"},
+		{"merge-wait-agents-mr84", "mr.reviewed"},
+	} {
+		run(t, "task", "unassign", "a", "--project", "p")
+		run(t, "task", "assign", "a", "--project", "p", "--workflow-id", c.hold, "--force")
+		w.seen = len(journal(t, w.registry, "p"))
+		out := mustEvent(t, c.typ, mrRef...)
+		if !strings.Contains(out, "a: pending -> in_progress") || strings.Contains(out, "comment") {
+			t.Fatalf("%s output = %q", c.typ, out)
+		}
+		w.next("task.claimed", c.typ)
+		requireState(t, ruleTaskState{Status: "in_progress", Workflow: c.hold})
+		run(t, "task", "status", "a", "pending", "--project", "p")
+	}
+}
+
+// keys.idx of agmd before per-task keys ("<key>\t<id>") is rebuilt once
+// from the journal: old keys keep their meaning, old ends are found.
+func TestLogRules_OldKeyIndexIsRebuilt(t *testing.T) {
+	registry, w := ruleSetup(t)
+	mustEvent(t, "job.ended", "--ref", "job:J1", "--key", "job.ended:J1")
+	w.next("job.ended")
+	idx := filepath.Join(registry, "log", "p", "keys.idx")
+	id := journal(t, registry, "p")[1].ID
+	if err := os.WriteFile(idx, []byte("job.ended:J1\t"+id+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out := mustEvent(t, "job.ended", "--ref", "job:J1", "--key", "job.ended:J1"); strings.TrimSpace(out) != id {
+		t.Fatalf("old key = %q, want the repeat of %s", out, id)
+	}
+	if !strings.HasPrefix(readFile(t, idx), "#agmd-keys 2\n") {
+		t.Fatalf("index not rebuilt:\n%s", readFile(t, idx))
+	}
+	if out := mustEvent(t, "job.queued", "--ref", "job:J1"); !strings.Contains(out, "already ended") {
+		t.Fatalf("end of the old journal not found: %q", out)
+	}
+}
+
+func TestLogRules_ReservedKeyPrefixesAreRefused(t *testing.T) {
+	_, w := ruleSetup(t)
+	for _, key := range []string{"@mr.merged:mr:agents!84", "shadow:x"} {
+		_, err := event(t, "mr.merged", append(mrRef, "--key", key)...)
+		requireCode(t, err, "invalid_input", 2)
+	}
+	w.next()
 }
