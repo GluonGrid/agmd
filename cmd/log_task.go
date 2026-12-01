@@ -103,6 +103,26 @@ func (c *taskChange) commit(typ string, task *Task, why string, data map[string]
 	}
 }
 
+// commitOnDisk records what a change that failed part way left behind: the
+// task as its file is now (deleted when the file is gone), with the error
+// as why. Nothing changed: no record. The caller still holds the lock.
+func (c *taskChange) commitOnDisk(typ, path string, failure error) {
+	task, err := loadTask(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return // unreadable: what changed cannot be told
+		}
+		task = nil
+	}
+	c.commit(typ, task, "failed part way: "+failure.Error(), nil)
+}
+
+// isNotFound: a coded not_found error (the thing was already gone).
+func isNotFound(err error) bool {
+	coded, ok := err.(codedError)
+	return ok && coded.ErrorCode() == "not_found"
+}
+
 // taskSnapshot is what the journal compares: the task's fields and its
 // claim. The body is kept as a short hash; timestamps follow from the record.
 func taskSnapshot(reg *registry.Registry, project string, task *Task) map[string]any {

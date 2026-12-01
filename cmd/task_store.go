@@ -29,6 +29,25 @@ func validateName(kind, name string) error {
 	return nil
 }
 
+// refuseJournalProject refuses the project names the journal keeps for
+// itself (log/_/ holds records without a project, log/_turn/ the turns): a
+// task project of that name would mix its records into them. Every write of
+// a project goes through lockProject, which calls it.
+func refuseJournalProject(name string) error {
+	if name == logNoProjectDir || name == logTurnDir {
+		return newTaskError("invalid_input", "project name '%s' is reserved for the journal", name)
+	}
+	return nil
+}
+
+// validateTaskProject: a safe name that is not one of the journal's.
+func validateTaskProject(name string) error {
+	if err := validateName("project", name); err != nil {
+		return err
+	}
+	return refuseJournalProject(name)
+}
+
 // encodeTask renders a task as YAML frontmatter followed by its content.
 func encodeTask(task *Task) ([]byte, error) {
 	frontmatter := struct {
@@ -103,7 +122,7 @@ type newTaskSpec struct {
 // createTask validates spec and writes a new pending task. It fails with
 // "invalid_input" if a task of that name already exists.
 func createTask(reg *registry.Registry, projectName string, spec newTaskSpec) (*Task, error) {
-	if err := validateName("project", projectName); err != nil {
+	if err := validateTaskProject(projectName); err != nil {
 		return nil, err
 	}
 	if err := validateName("task", spec.Name); err != nil {

@@ -279,7 +279,9 @@ func TestLogAdd_SameKeyTwiceWritesOneRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("repeat add: %v (want exit 0)", err)
 	}
-	if strings.TrimSpace(first) != strings.TrimSpace(second) || !strings.HasPrefix(first, "ev-") {
+	// The first prints the id and what the rule did; a repeat only the id.
+	first = strings.Fields(first)[0]
+	if first != strings.TrimSpace(second) || !strings.HasPrefix(first, "ev-") {
 		t.Fatalf("repeat printed %q, first %q", second, first)
 	}
 	var events []journalRec
@@ -304,14 +306,15 @@ func TestLogAdd_SameKeyTwiceWritesOneRecord(t *testing.T) {
 	if third, err := runE(t, args...); err != nil || strings.TrimSpace(third) != strings.TrimSpace(first) {
 		t.Fatalf("after losing keys.idx: %q, %v", third, err)
 	}
-	if idx := readFile(t, filepath.Join(registry, "log", "agents", "keys.idx")); idx != "mr.merged:agents!84\t"+e.ID+"\n" {
+	if idx := readFile(t, filepath.Join(registry, "log", "agents", "keys.idx")); idx != "#agmd-keys 2\nmr.merged:agents!84\t"+e.ID+"\tagents/android-intent-view\n@mr.merged:mr:agents!84\t"+e.ID+"\tagents/android-intent-view\t\n" {
 		t.Fatalf("rebuilt keys.idx = %q", idx)
 	}
 	// Another key is a new record; the same key in another project too.
 	run(t, "log", "add", "--type", "mr.merged", "--project", "agents", "--key", "mr.merged:agents!85")
 	run(t, "log", "add", "--type", "mr.merged", "--project", "other", "--key", "mr.merged:agents!84")
-	if n := len(journal(t, registry, "agents")); n != 3 {
-		t.Fatalf("agents journal has %d records, want 3", n)
+	// task.created, the rule's task.status, and the two mr.merged.
+	if n := len(journal(t, registry, "agents")); n != 4 {
+		t.Fatalf("agents journal has %d records, want 4", n)
 	}
 	if n := len(journal(t, registry, "other")); n != 1 {
 		t.Fatalf("other journal has %d records, want 1", n)
@@ -336,6 +339,39 @@ func TestLogAdd_KeyMissingFromIndexAfterACrashIsStillARepeat(t *testing.T) {
 	}
 	if n := len(journal(t, registry, "_")); n != 2 {
 		t.Fatalf("%d records, want 2", n)
+	}
+}
+
+// Review note 1 of PR 12: the crash gap followed by a record without a key
+// used to lose the key, so a later repeat wrote a duplicate.
+func TestLogAdd_KeyMissingAfterACrashSurvivesAnUnkeyedWrite(t *testing.T) {
+	registry := logSetup(t)
+	run(t, "log", "add", "--type", "job.ended", "--key", "k1")
+	line := `{"id":"ev-01M8P5GQGHC6C5","t":"2026-11-30T05:10:00Z","type":"job.ended","key":"k2"}` + "\n"
+	f, err := os.OpenFile(journalPath(registry, "_"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(line)
+	f.Close()
+
+	// A record without a key comes next: it must add k2 to the index first.
+	run(t, "log", "add", "--type", "job.started")
+	idx := readFile(t, filepath.Join(registry, "log", "_", "keys.idx"))
+	if !strings.Contains(idx, "k2\tev-01M8P5GQGHC6C5\t/\n") {
+		t.Fatalf("keys.idx after an unkeyed write = %q", idx)
+	}
+	out, err := runE(t, "log", "add", "--type", "job.ended", "--key", "k2")
+	if err != nil || strings.TrimSpace(out) != "ev-01M8P5GQGHC6C5" {
+		t.Fatalf("repeat = %q, %v", out, err)
+	}
+	if n := len(journal(t, registry, "_")); n != 3 {
+		t.Fatalf("%d records, want 3", n)
+	}
+	// The next writes do not add the key a second time.
+	run(t, "log", "add", "--type", "job.started")
+	if got := strings.Count(readFile(t, filepath.Join(registry, "log", "_", "keys.idx")), "k2\t"); got != 1 {
+		t.Fatalf("k2 is %d times in keys.idx", got)
 	}
 }
 
@@ -368,7 +404,7 @@ func TestLogAdd_ExitCodes(t *testing.T) {
 		t.Fatalf("missing-task record = %+v, output %q", last, out)
 	}
 	// The project/task form, and a project without a folder.
-	if _, err := runE(t, "log", "add", "--type", "mr.opened", "--task", "p/a"); err != nil {
+	if _, err := runE(t, "log", "add", "--type", "job.started", "--task", "p/a"); err != nil {
 		t.Fatalf("p/a: %v", err)
 	}
 	_, err = runE(t, "log", "add", "--type", "mr.opened", "--project", "nowhere", "--task", "x")
@@ -414,8 +450,9 @@ func TestLog_TornLastLineIsCutAtTheNextWrite(t *testing.T) {
 func TestLogList_FiltersOrderAndUnreadableLines(t *testing.T) {
 	registry := logSetup(t)
 	run(t, "task", "new", "a", "--project", "p", "--content", "x")
-	run(t, "log", "add", "--type", "mr.opened", "--project", "p", "--task", "a", "--key", "o")
-	run(t, "log", "add", "--type", "mr.merged", "--project", "p", "--task", "a", "--key", "m")
+	// Each rule writes its task.* record beside the event.
+	run(t, "log", "add", "--type", "mr.opened", "--project", "p", "--task", "a", "--key", "o", "--ref", "mr:p!1")
+	run(t, "log", "add", "--type", "mr.merged", "--project", "p", "--task", "a", "--key", "m", "--ref", "mr:p!1")
 	run(t, "log", "add", "--type", "job.ended", "--project", "q", "--key", "j")
 	run(t, "log", "add", "--type", "deploy.ok", "--key", "d")
 	run(t, "log", "add", "--type", "turn.opened", "--key", "t")
@@ -444,16 +481,16 @@ func TestLogList_FiltersOrderAndUnreadableLines(t *testing.T) {
 	}
 
 	all, _ := list()
-	if got := types(all); got != "deploy.ok,job.ended,mr.merged,mr.opened,task.created" {
+	if got := types(all); got != "deploy.ok,job.ended,task.status,mr.merged,task.claimed,mr.opened,task.created" {
 		t.Errorf("all (newest first, no turns) = %s", got)
 	}
-	if got, _ := list("--project", "p"); types(got) != "mr.merged,mr.opened,task.created" {
+	if got, _ := list("--project", "p"); types(got) != "task.status,mr.merged,task.claimed,mr.opened,task.created" {
 		t.Errorf("--project p = %s", types(got))
 	}
 	if got, _ := list("--type", "mr.*"); types(got) != "mr.merged,mr.opened" {
 		t.Errorf("--type mr.* = %s", types(got))
 	}
-	if got, _ := list("--task", "p/a", "--limit", "2"); types(got) != "mr.merged,mr.opened" {
+	if got, _ := list("--task", "p/a", "--limit", "2"); types(got) != "task.status,mr.merged" {
 		t.Errorf("--task p/a --limit 2 = %s", types(got))
 	}
 	if got, _ := list("--type", "turn.*"); types(got) != "turn.opened" {
@@ -462,7 +499,7 @@ func TestLogList_FiltersOrderAndUnreadableLines(t *testing.T) {
 	if got, _ := list("--since", time.Now().UTC().Add(time.Hour).Format(time.RFC3339)); len(got) != 0 {
 		t.Errorf("--since in an hour = %s", types(got))
 	}
-	if got, _ := list("--since", time.Now().UTC().Format("2006-01-02")); len(got) != 5 {
+	if got, _ := list("--since", time.Now().UTC().Format("2006-01-02")); len(got) != 7 {
 		t.Errorf("--since today = %s", types(got))
 	}
 	_, err := runE(t, "log", "list", "--since", "yesterday")
@@ -471,7 +508,7 @@ func TestLogList_FiltersOrderAndUnreadableLines(t *testing.T) {
 	f, _ := os.OpenFile(journalPath(registry, "p"), os.O_APPEND|os.O_WRONLY, 0)
 	f.WriteString("not json\n")
 	f.Close()
-	if got, bad := list("--project", "p"); bad != 1 || len(got) != 3 {
+	if got, bad := list("--project", "p"); bad != 1 || len(got) != 5 {
 		t.Errorf("unreadable = %d, records %d", bad, len(got))
 	}
 	if out := run(t, "log", "list", "--project", "p"); !strings.Contains(out, "1 unreadable line") || !strings.Contains(out, "mr.merged  p/a") {
@@ -524,5 +561,30 @@ func TestLog_RedactsWhyAndData(t *testing.T) {
 	}
 	if got := jsonText(rec.Data); got != `{"by":"the user","list":["user@example.com",3]}` {
 		t.Errorf("data = %s", got)
+	}
+}
+
+// Review note 4 of PR 12: "_" and "_turn" are the journal's folders, not
+// task projects.
+func TestLog_JournalFolderNamesAreNotTaskProjects(t *testing.T) {
+	registry := logSetup(t)
+	for _, name := range []string{"_", "_turn"} {
+		_, err := runE(t, "task", "new", "a", "--project", name, "--content", "x")
+		requireCode(t, err, "invalid_input", 2)
+		if !strings.Contains(err.Error(), "reserved for the journal") {
+			t.Fatalf("task new --project %s: %v", name, err)
+		}
+		_, err = runE(t, "task", "status", name+"/a", "completed")
+		requireCode(t, err, "invalid_input", 2)
+		if fileExists(filepath.Join(registry, "task", name)) {
+			t.Fatalf("task/%s was created", name)
+		}
+	}
+	run(t, "task", "new", "a", "--project", "p", "--content", "x")
+	_, err := runE(t, "task", "move", "a", "--project", "p", "--to-project", "_")
+	requireCode(t, err, "invalid_input", 2)
+	status, data := webPost(t, boardServer(t).URL+"/api/tasks", map[string]interface{}{"project": "_turn", "subject": "x"})
+	if status != http.StatusBadRequest {
+		t.Fatalf("web create in _turn = %d %s", status, data)
 	}
 }

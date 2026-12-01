@@ -568,7 +568,7 @@ func TestLogConcurrency_ParallelAddsLoseNoLine(t *testing.T) {
 	const n = 24
 	results := runParallel(t, n, func(i int) []string {
 		if i%2 == 0 { // half report events, half change the task
-			return []string{"log", "add", "--type", "job.beat", "--project", "p", "--task", "a", "--key", fmt.Sprintf("beat-%d", i)}
+			return []string{"log", "add", "--type", "job.beat", "--project", "p", "--task", "a", "--ref", "job:j1", "--key", fmt.Sprintf("beat-%d", i)}
 		}
 		return []string{"task", "comment", "a", fmt.Sprintf("note %d", i), "--project", "p", "--author", fmt.Sprintf("w%d", i)}
 	})
@@ -591,7 +591,7 @@ func TestLogConcurrency_ParallelAddsLoseNoLine(t *testing.T) {
 	if beats != n/2 || comments != n/2 || len(ids) != len(recs) {
 		t.Fatalf("%d beats, %d comments, %d distinct ids of %d records; want %d each", beats, comments, len(ids), len(recs), n/2)
 	}
-	if idx := strings.Count(readFile(t, filepath.Join(registry, "log", "p", "keys.idx")), "\n"); idx != n/2 {
+	if idx := strings.Count(readFile(t, filepath.Join(registry, "log", "p", "keys.idx")), "\n"); idx != n/2+1 { // and the header
 		t.Fatalf("keys.idx has %d lines, want %d", idx, n/2)
 	}
 }
@@ -617,5 +617,45 @@ func TestLogConcurrency_ParallelSameKeyWritesOnce(t *testing.T) {
 	}
 	if recs := journal(t, registry, "p"); len(recs) != 1 || recs[0].ID != first {
 		t.Fatalf("records = %+v", recs)
+	}
+}
+
+// Two rules on one task from parallel processes: the project lock makes
+// them one after the other, so the end state is the merge's whatever the
+// order, and every event is written once.
+func TestLogConcurrency_ParallelRulesOnOneTask(t *testing.T) {
+	registry := logSetup(t)
+	run(t, "task", "new", "a", "--project", "p", "--content", "x")
+	const n = 24
+	results := runParallel(t, n, func(i int) []string {
+		base := []string{"log", "add", "--project", "p", "--task", "a", "--actor", "agent-run"}
+		switch i % 3 {
+		case 0:
+			return append(base, "--type", "mr.opened", "--ref", "mr:agents!84", "--key", "mr.opened:agents!84:t1")
+		case 1:
+			return append(base, "--type", "job.queued", "--ref", fmt.Sprintf("job:j%d", i), "--data", `{"force":true}`)
+		default:
+			return append(base, "--type", "mr.merged", "--ref", "mr:agents!84", "--key", "mr.merged:agents!84")
+		}
+	})
+	for i, r := range results {
+		if r.err != nil {
+			if ee, ok := r.err.(*exec.ExitError); !ok || ee.ExitCode() != 5 {
+				t.Fatalf("process %d: %v\n%s", i, r.err, r.stdout)
+			}
+		}
+	}
+	if st := ruleState(t, "p", "a"); st.Status != "completed" || st.Workflow != "" {
+		t.Fatalf("end state %s, want completed and free", st)
+	}
+	counts := map[string]int{}
+	for _, rec := range journal(t, registry, "p") {
+		counts[rec.Type]++
+	}
+	if counts["mr.merged"] != 1 || counts["mr.opened"] != 1 || counts["task.status"] != 1 {
+		t.Fatalf("records %v", counts)
+	}
+	if merged := strings.Count(strings.Join(ruleState(t, "p", "a").Comments, "\n"), "Merged: mr:agents!84"); merged != 1 {
+		t.Fatalf("%d merge comments", merged)
 	}
 }

@@ -356,6 +356,7 @@ func (h *taskWebHandler) handlePatch(w http.ResponseWriter, r *http.Request) {
 type commentBody struct {
 	Author string `json:"author"`
 	Body   string `json:"body"`
+	Force  bool   `json:"force"` // comment on a completed task although refused
 }
 
 func (h *taskWebHandler) handleComment(w http.ResponseWriter, r *http.Request) {
@@ -383,6 +384,14 @@ func (h *taskWebHandler) handleComment(w http.ResponseWriter, r *http.Request) {
 
 	task, err := resolveTaskRef(h.reg, project, id)
 	if err != nil {
+		status, code := webErrorStatus(err)
+		writeWebError(w, status, code, err.Error())
+		return
+	}
+	// The same guard as `task comment` (it reads the environment, not a
+	// CLI flag, so the server may call it).
+	if task.Status == "completed" && !body.Force && refuseCompletedComment() {
+		err := completedCommentError(task)
 		status, code := webErrorStatus(err)
 		writeWebError(w, status, code, err.Error())
 		return
@@ -433,6 +442,8 @@ func webErrorStatus(err error) (int, string) {
 			return http.StatusConflict, "invalid_transition"
 		case "conflict":
 			return http.StatusConflict, "conflict"
+		case "completed":
+			return http.StatusConflict, "completed"
 		default:
 			return http.StatusBadRequest, coded.ErrorCode()
 		}

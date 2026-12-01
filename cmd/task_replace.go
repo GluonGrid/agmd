@@ -217,6 +217,10 @@ func runTaskReplace(cmd *cobra.Command, args []string) error {
 	changes := beginReplaceChanges(reg, projectName, oldTask, newTask, logActor(author))
 	result, err := replaceTask(reg, projectName, oldTask, newTask, author)
 	if err != nil {
+		// A replace saves several files: record those it changed before failing.
+		for name, c := range changes {
+			c.commitOnDisk("task.replaced", getTaskPath(reg, projectName, name), err)
+		}
 		return err
 	}
 	changes[oldTask.Name].commit("task.replaced", oldTask, "replaced by "+newTask.Name, nil)

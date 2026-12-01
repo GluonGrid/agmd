@@ -156,6 +156,12 @@ func runTaskNext(cmd *cobra.Command, args []string) error {
 		if err := saveTask(picked); err != nil {
 			return fmt.Errorf("failed to save task: %w", err)
 		}
+		// From here the task file has changed: a later failure still writes
+		// the record of what is on disk.
+		partial := func(err error) error {
+			change.commitOnDisk("task.claimed", picked.FilePath, err)
+			return err
+		}
 		assignments[picked.ID] = taskAssignment{
 			TaskID:       picked.ID,
 			TaskName:     picked.Name,
@@ -164,13 +170,13 @@ func runTaskNext(cmd *cobra.Command, args []string) error {
 			UpdatedAt:    now.Format(time.RFC3339),
 		}
 		if err := saveTaskAssignments(reg, projectName, assignments); err != nil {
-			return fmt.Errorf("failed to save assignments: %w", err)
+			return partial(fmt.Errorf("failed to save assignments: %w", err))
 		}
 		var data map[string]any
 		if previous != nil {
 			note := fmt.Sprintf("Took over this task from workflow '%s' (no sign of life since %s).", previous.WorkflowID, previous.UpdatedAt)
 			if _, err := addTaskComment(reg, projectName, picked.ID, workflowID, note); err != nil {
-				return err
+				return partial(err)
 			}
 			data = map[string]any{"taken_over_from": previous.WorkflowID, "idle_since": previous.UpdatedAt}
 		}

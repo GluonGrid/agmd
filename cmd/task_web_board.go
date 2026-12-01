@@ -50,7 +50,7 @@ func staticHandler() http.Handler {
 // a safe project name.
 func projectParam(w http.ResponseWriter, r *http.Request) (string, bool) {
 	project := r.PathValue("project")
-	if err := validateName("project", project); err != nil {
+	if err := validateTaskProject(project); err != nil {
 		writeWebError(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return "", false
 	}
@@ -75,7 +75,7 @@ func (h *taskWebHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project := strings.TrimSpace(body.Project)
-	if err := validateName("project", project); err != nil {
+	if err := validateTaskProject(project); err != nil {
 		writeWebError(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
 	}
@@ -123,6 +123,9 @@ func (h *taskWebHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	h.mutateTask(w, r, func(project string, task *Task) bool {
 		change := beginTaskChange(h.reg, project, task, actorApp)
 		if err := deleteTask(h.reg, project, task); err != nil {
+			if !isNotFound(err) {
+				change.commitOnDisk("task.deleted", task.FilePath, err)
+			}
 			status, code := webErrorStatus(err)
 			writeWebError(w, status, code, err.Error())
 			return false
@@ -137,6 +140,7 @@ func (h *taskWebHandler) handleRelease(w http.ResponseWriter, r *http.Request) {
 	h.mutateTask(w, r, func(project string, task *Task) bool {
 		change := beginTaskChange(h.reg, project, task, actorApp)
 		if err := releaseClaim(h.reg, project, task); err != nil {
+			change.commitOnDisk("task.released", task.FilePath, err)
 			status, code := webErrorStatus(err)
 			writeWebError(w, status, code, err.Error())
 			return false
