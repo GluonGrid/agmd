@@ -659,3 +659,63 @@ func TestLogConcurrency_ParallelRulesOnOneTask(t *testing.T) {
 		t.Fatalf("%d merge comments", merged)
 	}
 }
+
+// An intent filed while its event arrives fires exactly once: the lookback
+// of `intent add` and the matching of the event take the intent lock, so
+// one of them sees the other. Run for an event trigger (the journal) and a
+// task: trigger (the task's state).
+func TestTaskConcurrency_IntentFiledWhileItsEventArrivesFiresOnce(t *testing.T) {
+	registry := logSetup(t)
+	t.Setenv("AGMD_ACTOR", "orchestrator")
+	const n = 6
+	for i := 0; i < n; i++ {
+		run(t, "task", "new", fmt.Sprintf("t%d", i), "--project", "p", "--content", "work")
+	}
+	results := runParallel(t, 4*n, func(i int) []string {
+		k := i / 4
+		switch i % 4 {
+		case 0:
+			return []string{"intent", "add", "--when", fmt.Sprintf("mr:r!%d:merged", k), "--do", "x", "--project", "p"}
+		case 1:
+			return []string{"log", "add", "--type", "mr.merged", "--ref", fmt.Sprintf("mr:r!%d", k), "--key", fmt.Sprintf("m%d", k)}
+		case 2:
+			return []string{"intent", "add", "--when", fmt.Sprintf("task:p/t%d:completed", k), "--do", "x"}
+		default:
+			return []string{"task", "status", fmt.Sprintf("t%d", k), "completed", "--project", "p"}
+		}
+	})
+	for i, r := range results {
+		if r.err != nil {
+			t.Fatalf("process %d failed: %v\n%s", i, r.err, r.stdout)
+		}
+	}
+	out, err := runE(t, "intent", "list", "--status", "all", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		Intents []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"intents"`
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Intents) != 2*n {
+		t.Fatalf("%d intents, want %d", len(list.Intents), 2*n)
+	}
+	fired := map[string]int{}
+	for _, dir := range []string{"p", "_"} {
+		for _, rec := range journal(t, registry, dir) {
+			if rec.Type == "intent.fired" {
+				fired[rec.Ref]++
+			}
+		}
+	}
+	for _, in := range list.Intents {
+		if in.Status != "fired" || fired["intent:"+in.ID] != 1 {
+			t.Errorf("intent %s: %s, fired %d times", in.ID, in.Status, fired["intent:"+in.ID])
+		}
+	}
+}

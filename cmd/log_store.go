@@ -93,7 +93,39 @@ func lockLogDir(dir string) (func(), error) {
 // whose key is already in that journal is not written again: the first
 // record's id comes back with repeat=true. ID, T and Turn are filled in when
 // empty; Why and Data are redacted.
+//
+// A new record that can fire an intent (intentListens) is matched against
+// the waiting intents under the intent lock, taken before the journal
+// lock: the intents are fired before the event is appended (a crash in
+// between leaves the event's key free, and its repeat finds them fired),
+// and their intent.* records follow the event. A task.* record matches
+// nothing while no intent was ever filed: the task's state is on disk
+// before the record, and `intent add` reads it.
 func writeLogRecord(reg *registry.Registry, rec *logRecord) (id string, repeat bool, err error) {
+	if !intentListens(rec) {
+		return appendLogRecord(reg, rec, nil)
+	}
+	if strings.HasPrefix(rec.Type, "task.") {
+		if _, statErr := os.Stat(getIntentRoot(reg)); statErr != nil {
+			return appendLogRecord(reg, rec, nil)
+		}
+	}
+	unlock, lockErr := lockIntents(reg)
+	if lockErr != nil {
+		fmt.Fprintf(os.Stderr, "warning: intents not matched: %v\n", lockErr)
+		return appendLogRecord(reg, rec, nil)
+	}
+	defer unlock()
+	var fired []*logRecord
+	id, repeat, err = appendLogRecord(reg, rec, func() { fired = matchIntents(reg, rec) })
+	writeIntentRecords(reg, fired) // intent.* records match nothing: no second intent lock
+	return id, repeat, err
+}
+
+// appendLogRecord is writeLogRecord without the intents. beforeAppend runs
+// under the journal lock once the record is known to be new and has its
+// id, just before it is appended.
+func appendLogRecord(reg *registry.Registry, rec *logRecord, beforeAppend func()) (id string, repeat bool, err error) {
 	if strings.ContainsAny(rec.Key, "\t\n\r") {
 		return "", false, newTaskError("invalid_input", "--key must not contain a tab or a line break")
 	}
@@ -134,6 +166,9 @@ func writeLogRecord(reg *registry.Registry, rec *logRecord) (id string, repeat b
 	line, err := json.Marshal(rec)
 	if err != nil {
 		return "", false, err
+	}
+	if beforeAppend != nil {
+		beforeAppend()
 	}
 	path := filepath.Join(dir, now.Format("2006-01")+".jsonl")
 	if err := appendLine(path, line); err != nil {

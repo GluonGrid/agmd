@@ -588,3 +588,60 @@ func TestLog_JournalFolderNamesAreNotTaskProjects(t *testing.T) {
 		t.Fatalf("web create in _turn = %d %s", status, data)
 	}
 }
+
+// Every intent command and track write one record each to the journal of
+// the intent's project; a command that changes nothing writes none.
+func TestLog_IntentAndTrackWriteOneRecordEach(t *testing.T) {
+	registry := logSetup(t)
+	t.Setenv("AGMD_ACTOR", "orchestrator")
+	run(t, "task", "new", "a", "--project", "p", "--content", "x")
+	w := &journalWatch{t: t, registry: registry, project: "p"}
+	w.next("task.created")
+
+	id := strings.Fields(mustRun(t, "intent", "add", "--when", "mr:r!1:merged", "--do", "x", "--project", "p", "--task", "a"))[0]
+	rec := w.next("intent.created")[0]
+	if rec.Task != "a" || rec.Ref != "intent:"+id || rec.Data["when"] != "mr:r!1:merged" {
+		t.Fatalf("intent.created = %+v", rec)
+	}
+	mustRun(t, "intent", "checked", id)
+	w.next("intent.checked")
+	mustRun(t, "intent", "checked", id)
+	w.next()
+	mustRun(t, "log", "add", "--type", "mr.merged", "--project", "p", "--ref", "mr:r!1")
+	requireChange(t, w.next("mr.merged", "intent.fired")[1], "a", "status", "waiting", "fired")
+	mustRun(t, "intent", "delivered", id)
+	w.next("intent.delivered")
+	mustRun(t, "intent", "reschedule", id, "--when", "mr:r!2:merged")
+	w.next("intent.rescheduled")
+	mustRun(t, "intent", "done", id)
+	w.next("intent.done")
+	mustRun(t, "intent", "done", id)
+	w.next()
+
+	sid := strings.Fields(mustRun(t, "intent", "add", "--suspected", "--do", "x", "--project", "p"))[0]
+	w.next("intent.created")
+	mustRun(t, "intent", "confirm", sid, "--when", "mr:r!3:merged")
+	w.next("intent.confirmed")
+	mustRun(t, "intent", "cancel", sid)
+	w.next("intent.cancelled")
+	did := strings.Fields(mustRun(t, "intent", "add", "--suspected", "--do", "x", "--project", "p"))[0]
+	w.next("intent.created")
+	mustRun(t, "intent", "dismiss", did)
+	w.next("intent.dismissed")
+	rid := strings.Fields(mustRun(t, "intent", "add", "--when", "mr:r!4:merged", "--do", "x", "--project", "p", "--auto", "mr-status x"))[0]
+	w.next("intent.created")
+	mustRun(t, "log", "add", "--type", "mr.merged", "--project", "p", "--ref", "mr:r!4")
+	w.next("mr.merged", "intent.fired")
+	mustRun(t, "intent", "run", rid)
+	w.next("intent.running")
+	iid := strings.Fields(mustRun(t, "intent", "add", "--when", "mr:r!5:merged", "--do", "x", "--project", "p"))[0]
+	w.next("intent.created")
+	mustRun(t, "intent", "checked", iid, "--invalid", "no such merge request")
+	w.next("intent.invalid")
+	mustRun(t, "intent", "list")
+	mustRun(t, "intent", "due")
+	w.next()
+
+	mustRun(t, "track", "-p", "p", "-t", "a", "-i", "Start the worker for a")
+	w.next("track.declared")
+}

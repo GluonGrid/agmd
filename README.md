@@ -303,7 +303,7 @@ The hold names are agent-run's (`in-review-<slug of the repo, 30 characters>-mr<
 - **A completed task is not changed or commented by a rule.** A rule that would do so writes `rule.refused` ("task is completed") after the event and exits 5; the reason is printed. A rule that has nothing to do on a completed task (`job.ended`, `mr.closed`, `job.beat`, the deploy rules) leaves it alone: the event is in the journal only. So does a terminal event that was already applied, reported again under another key: `mr.merged` on a task with that `Merged: <url>` comment, `decision.answered` with that answer (exit 0). A human task is never claimed or held (refused, exit 5).
 - **An end wins over a late start.** Before `job.queued` the rule looks in the journal for a `job.ended` of the same `job:<jid>`; before `mr.opened` and `mr.reviewed`, for an `mr.closed` or `mr.merged` of the same request. If there is one, nothing changes: `rule.skipped` ("mr:agents!84 already closed") is written and the exit is 0. A request opened again after a close is told by the forge's times: an `mr.opened` whose `data.at` is later than the close's `data.at` runs.
 - **The change is a `task.*` record** (`task.claimed`, `task.released`, `task.status`, `task.commented`) of the task with `data.event` = the event's id, then the event as reported. The change is made before the event is written: a crash in between leaves the key free, and the repeat finds the change made. A rule writes the comment first and does not repeat a comment that is already the task's last one.
-- **A rule never triggers a rule.** `task.*`, `rule.*` and `intent.*` records are agmd's own: `log add` refuses them.
+- **A rule never triggers a rule.** `task.*`, `rule.*`, `intent.*` and `track.*` records are agmd's own: `log add` refuses them. Only [intents](#intents) listen to `task.*` records.
 - **`--shadow`** changes nothing: after the event it writes `rule.would` with what the rule would do (`data.before`/`after`, `comment`, `refused`, `skipped` or `nothing`) and prints `would: ...`, exit 0 also for a would-be refusal. A shadow event is marked `"shadow": true`; its key and its end do not count for live reports.
 
 ```bash
@@ -311,6 +311,71 @@ $ agmd log add --type mr.merged --project agents --task fix-login --ref 'mr:agen
     --key 'mr.merged:agents!85' --actor agent-run --data '{"url":"https://forge/mr/85"}'
 ev-01M8PW5C4CN2CA fix-login: in_progress -> completed; claim in-review-agents-mr85 -> ""; comment "Merged: https://forge/mr/85"
 ```
+
+## Intents
+
+An intent is a recorded promise "when X, do Y" with a trigger a program can check: `~/.agmd/intent/<project>/<id>.md` (`intent/_/` without a project), front matter and a body (`Do:`, `Why:`, `Context:`, `Links:`). agmd matches and fires; agent-run ticks it, delivers to the owner and runs the allowlisted `--auto` commands.
+
+```bash
+agmd intent add --when 'mr:agents!84:merged' --do "Push the app-52 tag" \
+     --why "CI builds the app only on app-* tags" [--project agents] [--task T] \
+     [--owner orchestrator|user|job-<jid>] [--expires 14d] [--on-negative tell|cancel] \
+     [--context "..."] [--link URL] [--auto 'CMD']          # prints "<id> <status>"
+agmd intent add --for 24h --do "..."                        # short for at: now + 24h
+agmd intent add --suspected --do "<the sentence>"           # a promise seen in prose, no trigger yet
+agmd intent list [--project P] [--status S|open|all] [--json]
+agmd intent show <id>
+agmd intent done <id> [--note "..."]
+agmd intent reschedule <id> --when T [--expires 14d]        # also renews an expired one
+agmd intent cancel <id> [--why "..."]
+agmd intent confirm <id> --when T [--do "..."]              # suspected -> waiting
+agmd intent dismiss <id>                                    # suspected, no promise
+agmd intent due [--run-checks] --json                       # agent-run's tick
+agmd intent checked <id> [--invalid "<why>"]                # agent-run: lookback done
+agmd intent run <id>                                        # agent-run: fired -> running, or exit 5
+agmd intent delivered <id>                                  # agent-run: the owner has it
+```
+
+| `--when` | Fires on | Negative outcome |
+|---|---|---|
+| `mr:<repo>!<n>:merged` | `mr.merged` | `mr.closed` |
+| `job:<jid>:done` | `job.ended` with status `done` | `job.ended` with any other status |
+| `task:<project>/<task>:completed` | the task completed (after its `--hold`) | the task deleted or moved |
+| `human:<project>/<task>:done` | the same, for a human task | reopened, deleted |
+| `decision:<token>:answered` | `decision.answered`, `decision.continued` | `decision.closed` |
+| `deploy:<repo>:ok` | `deploy.ok` (`--ref deploy:<repo>@<sha>`) | `deploy.rolled_back` |
+| `at:<RFC 3339 time with zone>` | the clock, at `intent due` (future, at most 90 days) | none |
+| `check:<shell>` | exit 0 at `intent due --run-checks` (`sh -c`, 20 s, 2 KB) | none |
+
+Anything else is refused (exit 2) with this list.
+
+- **Status:** `suspected`, `waiting`, `fired`, `running`, `done`, `expired`, `cancelled`, `invalid`. Every change writes an `intent.*` record (`intent.created`, `.fired`, `.expired`, `.invalid`, `.checked`, `.running`, `.delivered`, `.done`, `.cancelled`, `.dismissed`, `.confirmed`, `.rescheduled`) to the journal of the intent's project.
+- **Firing.** An event logged with `log add` (matched by its `--ref`, in any project's journal) or a `task.*` record agmd writes itself fires the waiting intents it matches, once, under the intent lock. A shadow event fires nothing. A negative outcome fires the intent headed "did not happen" (`fired.outcome: negative`), or cancels it with `--on-negative cancel`.
+- **Lookback at add.** `task:` and `human:` read the task (it must exist; `human:` needs a human task) and fire at once when it is done. Event triggers look in the journal and fire at once when the event is there. Otherwise the intent waits with `checked: null`, and `intent due` lists it under `unchecked` for agent-run to look at the thing itself. `deploy:` waits for the next deploy (no lookback).
+- **A replaced task** (`task replace`) moves a `task:` intent to the new task, as its dependents move.
+- **`intent due`** fires `at:` intents whose time has come and `task:`/`human:` intents whose completion hold is over, sets `expired` past `expires_at` (default 14 days, at most 90), makes a `check:` or `--auto` filed by anyone but `orchestrator` or `user` (`$AGMD_ACTOR`) `invalid`, and prints `due` (fired, running, expired and invalid, not yet delivered) and `unchecked`.
+- **`intent run`** moves a fired intent with `--auto` (positive outcome, filed by the orchestrator or the user) to `running`, once; a second call exits 5. A fired intent stays `fired` until `done`.
+
+```text
+$ agmd intent add --when 'mr:agents!84:merged' --do "Push the app-52 tag" --project agents --task android-intent-view
+int-20261203-1507-947b waiting
+$ agmd log add --type mr.merged --project agents --task android-intent-view --ref 'mr:agents!84' --key 'mr.merged:agents!84'
+ev-01M8Y74H7GBKK2 android-intent-view: pending -> completed; comment "Merged: https://forge/mr/84"
+$ agmd intent add --when 'mr:agents!84:merged' --do "Tell the user"
+int-20261203-1507-950a fired (positive: merged already, at 2026-12-03T15:07:31Z)
+```
+
+## Turn declaration
+
+`agmd track` declares what a turn is about: project, task (or why there is none) and one line of what is about to happen. It changes no task, writes one `track.declared` record (the line as `why`, `data.no_task` with the reason) and prints `recorded <id>`.
+
+```bash
+agmd track -p agents -t android-intent-view -i "Start the worker for the intents list"
+agmd track -p agents --no-task "the user asks for a one-off disk check" -i "Check the disk of CT 1000"
+agmd track --no-task "restart of a stuck watch, no project" -i "Restart the watch"
+```
+
+`-i` is required, 8 to 200 characters, one line. `-t` must be an open task of `-p` (or `-t project/task`); `--no-task` needs 12 characters. Exit 2: a missing, short or long flag; 3: unknown project or task; 4: the task is completed (`completed: reopen it or name another`).
 
 ## Storage
 

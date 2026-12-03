@@ -40,6 +40,19 @@ concurrent processes.
   `rule.*` and `intent.*`: a record agmd writes never triggers a rule. A new
   rule gets a test in `tests/integration/log_rules_test.go` (applied twice,
   on a completed task, in shadow).
+- Intents (`~/.agmd/intent/<project>/<id>.md`, `cmd/intent*.go`) have one
+  lock for all projects, `lockIntents` (`intent/.lock`): an event of a merge
+  request or a job may fire an intent of any project. Every change of an
+  intent file holds it. Lock order: project lock(s), then the intent lock,
+  then a journal lock; nothing takes a project lock while holding it.
+  `writeLogRecord` takes it itself for a record that can fire an intent
+  (`intentListens`: the event types of the triggers and every `task.*`
+  record) and matches before the append (`matchIntents`); the `intent.*`
+  records follow once the journal lock is released. `intent add` looks back
+  (task state, journal) under the same lock, so an intent filed while its
+  event arrives fires exactly once. A `task:`/`human:` trigger fires on
+  `dependencySatisfied`, never on `Status == "completed"`. `check:` commands
+  run without the lock; the firing re-reads the intent under it.
 - `tests/integration/task_concurrency_test.go` runs a built binary as parallel
   subprocesses; add a case there when you add a new mutating command.
 
@@ -113,6 +126,13 @@ in one locked step; never leave a replaced task open.
 - `cmd/log_rules.go` — the rules of `log add` (event -> task change, the
   completed-task guard, `--shadow`)
 - `cmd/log_redact.go` — `$AGMD_REDACT` word list for `why` and `data`
+- `cmd/intent.go` — `agmd intent add|list|show` (`--when` forms, lookback
+  at add); `cmd/intent_change.go` — done, cancel, dismiss, reschedule,
+  confirm, checked, run, delivered; `cmd/intent_due.go` — `intent due`
+  (clock, expiry, task re-check, `check:` runs); `cmd/intent_trigger.go` —
+  trigger parsing, event matching, `matchIntents`, `lookbackEvent`;
+  `cmd/intent_store.go` — file format, `lockIntents`, `intent.*` records
+- `cmd/track.go` — `agmd track` (the turn declaration, `track.declared`)
 - `cmd/note.go`, `cmd/note_store.go` — `agmd note` (the Agents app's notes,
   `note/<project>/<slug>.md`; own lock: flock on `note/.lock`, format and slug
   rule kept in step with the app's notes.py)
