@@ -335,10 +335,11 @@ func matchIntents(reg *registry.Registry, rec *logRecord) []*logRecord {
 }
 
 // lookbackEvent looks in every journal (not the turns) for the event of an
-// event trigger that already happened: the newest match, a merge before
-// anything else. deploy: has no lookback: a promise waits for the next
-// deploy. The caller holds the intent lock, so no matching event can be
-// written in between.
+// event trigger that already happened: the earliest one by its time
+// (eventTime), whatever journal it is in, but a merge before a close (a
+// closed request may be reopened and merged; a merge is final). deploy:
+// has no lookback: a promise waits for the next deploy. The caller holds
+// the intent lock, so no matching event can be written in between.
 func lookbackEvent(reg *registry.Registry, tr intentTrigger) (rec *logRecord, outcome, detail string, err error) {
 	if tr.Ref == "" || tr.Kind == "deploy" {
 		return nil, "", "", nil
@@ -359,8 +360,7 @@ func lookbackEvent(reg *registry.Registry, tr intentTrigger) (rec *logRecord, ou
 				if o == "" {
 					continue
 				}
-				final := rec != nil && rec.Type == "mr.merged"
-				if rec == nil || (!final && logIDTime(r.ID) >= logIDTime(rec.ID)) {
+				if rec == nil || lookbackBefore(r, rec) {
 					rec, outcome, detail = r, o, d
 				}
 			}
@@ -376,4 +376,28 @@ func logRecordData(rec *logRecord) map[string]any {
 		json.Unmarshal(rec.Data, &data) //nolint:errcheck
 	}
 	return data
+}
+
+// lookbackBefore: does event a decide the lookback before event b?
+func lookbackBefore(a, b *logRecord) bool {
+	if (a.Type == "mr.merged") != (b.Type == "mr.merged") {
+		return a.Type == "mr.merged"
+	}
+	ta, tb := eventTime(a), eventTime(b)
+	if !ta.Equal(tb) {
+		return ta.Before(tb)
+	}
+	return logIDTime(a.ID) < logIDTime(b.ID)
+}
+
+// eventTime is when an event happened: its data.at (the time the reporter
+// read from the forge, the job, ...) when it is one, else the record's time.
+func eventTime(rec *logRecord) time.Time {
+	if at, ok := logRecordData(rec)["at"].(string); ok {
+		if t, err := time.Parse(time.RFC3339, at); err == nil {
+			return t
+		}
+	}
+	t, _ := time.Parse(time.RFC3339, rec.T)
+	return t
 }

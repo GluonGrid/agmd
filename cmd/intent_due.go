@@ -156,10 +156,18 @@ func withIntentLock(reg *registry.Registry, fn func()) error {
 // tickIntent applies the clock to one intent and returns the records of
 // what changed.
 func tickIntent(reg *registry.Registry, in *Intent, now time.Time) []*logRecord {
-	if (in.Status == intentWaiting || in.Status == intentFired) && !autoAllowed(in) &&
-		(in.Auto != "" || strings.HasPrefix(in.When, "check:")) {
-		in.Reason = "a check: or --auto filed by " + in.CreatedBy + ", not by the orchestrator or the user"
-		return []*logRecord{setIntentStatus(in, intentInvalid, "intent.invalid", in.Reason, nil)}
+	if in.Status == intentWaiting || in.Status == intentFired {
+		reason := ""
+		switch {
+		case strings.HasPrefix(in.When, "check:") && !checkAllowed(in):
+			reason = "a check: trigger set by " + triggerAuthor(in) + ", not by the orchestrator or the user"
+		case in.Auto != "" && !autoAllowed(in):
+			reason = "an --auto filed by " + in.CreatedBy + " (trigger set by " + triggerAuthor(in) + "), not by the orchestrator or the user"
+		}
+		if reason != "" {
+			in.Reason, in.Delivered = reason, nil
+			return []*logRecord{setIntentStatus(in, intentInvalid, "intent.invalid", in.Reason, nil)}
+		}
 	}
 	if in.Status == intentWaiting {
 		if tr, err := parseTrigger(in.When); err == nil {

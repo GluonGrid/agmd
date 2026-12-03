@@ -58,22 +58,27 @@ func intentOpen(status string) bool {
 
 // Intent is one promise. Checked, Delivered and Fired are null until set.
 type Intent struct {
-	ID         string        `yaml:"id" json:"id"`
-	Status     string        `yaml:"status" json:"status"`
-	When       string        `yaml:"when" json:"when"`
-	OnNegative string        `yaml:"on_negative" json:"on_negative"`
-	Owner      string        `yaml:"owner" json:"owner"`
-	Project    string        `yaml:"project,omitempty" json:"project,omitempty"`
-	Task       string        `yaml:"task,omitempty" json:"task,omitempty"`
-	Auto       string        `yaml:"auto" json:"auto"`
-	CreatedBy  string        `yaml:"created_by" json:"created_by"`
-	Checked    *string       `yaml:"checked" json:"checked"`
-	CreatedAt  string        `yaml:"created_at" json:"created_at"`
-	UpdatedAt  string        `yaml:"updated_at,omitempty" json:"updated_at,omitempty"`
-	ExpiresAt  string        `yaml:"expires_at" json:"expires_at"`
-	Turn       string        `yaml:"turn,omitempty" json:"turn,omitempty"`
-	Fired      *intentFiring `yaml:"fired" json:"fired"`
-	Delivered  *string       `yaml:"delivered" json:"delivered"`
+	ID         string `yaml:"id" json:"id"`
+	Status     string `yaml:"status" json:"status"`
+	When       string `yaml:"when" json:"when"`
+	OnNegative string `yaml:"on_negative" json:"on_negative"`
+	Owner      string `yaml:"owner" json:"owner"`
+	Project    string `yaml:"project,omitempty" json:"project,omitempty"`
+	Task       string `yaml:"task,omitempty" json:"task,omitempty"`
+	Auto       string `yaml:"auto" json:"auto"`
+	CreatedBy  string `yaml:"created_by" json:"created_by"`
+	// TriggerBy and TriggerAt: who set the current trigger (add, confirm,
+	// reschedule) and when. A check: runs only when TriggerBy is the
+	// orchestrator or the user (triggerAuthor).
+	TriggerBy string        `yaml:"trigger_by,omitempty" json:"trigger_by,omitempty"`
+	TriggerAt string        `yaml:"trigger_at,omitempty" json:"trigger_at,omitempty"`
+	Checked   *string       `yaml:"checked" json:"checked"`
+	CreatedAt string        `yaml:"created_at" json:"created_at"`
+	UpdatedAt string        `yaml:"updated_at,omitempty" json:"updated_at,omitempty"`
+	ExpiresAt string        `yaml:"expires_at" json:"expires_at"`
+	Turn      string        `yaml:"turn,omitempty" json:"turn,omitempty"`
+	Fired     *intentFiring `yaml:"fired" json:"fired"`
+	Delivered *string       `yaml:"delivered" json:"delivered"`
 	// Reason: why it was cancelled, dismissed or made invalid. Note: the
 	// note of `done`.
 	Reason string `yaml:"reason,omitempty" json:"reason,omitempty"`

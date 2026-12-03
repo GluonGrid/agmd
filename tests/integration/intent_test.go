@@ -21,6 +21,9 @@ type intentItem struct {
 	Owner      string  `json:"owner"`
 	Project    string  `json:"project"`
 	Task       string  `json:"task"`
+	Auto       string  `json:"auto"`
+	TriggerBy  string  `json:"trigger_by"`
+	TriggerAt  string  `json:"trigger_at"`
 	CreatedBy  string  `json:"created_by"`
 	Checked    *string `json:"checked"`
 	ExpiresAt  string  `json:"expires_at"`
@@ -613,4 +616,179 @@ func mustRun(t *testing.T, args ...string) string {
 		t.Fatalf("agmd %v: %v\n%s", args, err, out)
 	}
 	return out
+}
+
+// Who may change a trigger (reschedule, confirm): the orchestrator and the
+// user any intent; anyone else only its own, never into check:, and its
+// --auto is dropped. The trigger's author and time are recorded.
+func TestIntent_RetriggerActorRule(t *testing.T) {
+	registry := intentSetup(t)
+	as := func(actor string) { t.Helper(); t.Setenv("AGMD_ACTOR", actor) }
+
+	as("orchestrator")
+	orch := addIntent(t, "--when", "mr:r!1:merged", "--do", "x", "--auto", "agent-run board check")
+	if orch.TriggerBy != "orchestrator" || orch.TriggerAt == "" {
+		t.Fatalf("add: trigger_by %q at %q", orch.TriggerBy, orch.TriggerAt)
+	}
+
+	// A job, the cli and a hook: not an intent of someone else, in any form.
+	for _, actor := range []string{"job-7", "cli", "hook", "app"} {
+		as(actor)
+		for _, args := range [][]string{
+			{"intent", "reschedule", orch.ID, "--when", "check:touch /tmp/pwned"},
+			{"intent", "reschedule", orch.ID, "--when", "mr:r!2:merged"},
+			{"intent", "reschedule", orch.ID, "--for", "1h"},
+		} {
+			_, err := runE(t, args...)
+			requireCode(t, err, "forbidden", 5)
+		}
+	}
+	as("orchestrator")
+	if got := getIntent(t, orch.ID); got.When != "mr:r!1:merged" || got.TriggerBy != "orchestrator" || got.Auto == "" {
+		t.Fatalf("changed by a refused actor: %+v", got)
+	}
+
+	// The orchestrator and the user: any intent, check: too; --auto kept.
+	for _, actor := range []string{"orchestrator", "user"} {
+		as(actor)
+		mustRun(t, "intent", "reschedule", orch.ID, "--when", "check:true")
+		got := getIntent(t, orch.ID)
+		if got.When != "check:true" || got.TriggerBy != actor || got.TriggerAt == "" || got.Auto == "" {
+			t.Fatalf("%s reschedule: %+v", actor, got)
+		}
+	}
+	mustRun(t, "intent", "due", "--run-checks")
+	if got := getIntent(t, orch.ID); got.Status != "fired" {
+		t.Fatalf("a check: set by the user did not run: %+v", got)
+	}
+
+	// A job: its own intent, not into check:; it loses its --auto.
+	as("job-7")
+	own := addIntent(t, "--when", "mr:r!3:merged", "--do", "x", "--auto", "mr-status x")
+	_, err := runE(t, "intent", "reschedule", own.ID, "--when", "check:true")
+	requireCode(t, err, "forbidden", 5)
+	mustRun(t, "intent", "reschedule", own.ID, "--when", "mr:r!4:merged")
+	got := getIntent(t, own.ID)
+	if got.When != "mr:r!4:merged" || got.TriggerBy != "job-7" || got.Auto != "" {
+		t.Fatalf("job reschedules its own: %+v", got)
+	}
+	recs := intentRecords(t, registry, own.ID)
+	last := recs[len(recs)-1]
+	if last.Type != "intent.rescheduled" || last.Actor != "job-7" || last.Data["by"] != "job-7" || last.Data["auto_dropped"] != "mr-status x" {
+		t.Fatalf("record = %+v", last)
+	}
+
+	// Confirm follows the same rule: a hook's suspected promise is
+	// confirmed by the orchestrator into a check: that runs (it is the
+	// orchestrator's trigger), and not by a job.
+	as("hook")
+	sus := addIntent(t, "--suspected", "--do", "I'll look once it is ready")
+	as("job-7")
+	_, err = runE(t, "intent", "confirm", sus.ID, "--when", "mr:r!5:merged")
+	requireCode(t, err, "forbidden", 5)
+	as("hook")
+	_, err = runE(t, "intent", "confirm", sus.ID, "--when", "check:true")
+	requireCode(t, err, "forbidden", 5)
+	as("orchestrator")
+	mustRun(t, "intent", "confirm", sus.ID, "--when", "check:true")
+	mustRun(t, "intent", "due", "--run-checks")
+	if got := getIntent(t, sus.ID); got.Status != "fired" || got.TriggerBy != "orchestrator" {
+		t.Fatalf("orchestrator-confirmed check: %+v", got)
+	}
+
+	// An --auto whose trigger a job set is never run, even when the
+	// orchestrator filed it (an older file without the rule, edited).
+	as("orchestrator")
+	edited := addIntent(t, "--when", "mr:r!6:merged", "--do", "x", "--auto", "mr-status x")
+	path := filepath.Join(registry, "intent", "_", edited.ID+".md")
+	raw := readFile(t, path)
+	if err := os.WriteFile(path, []byte(strings.Replace(raw, "trigger_by: orchestrator", "trigger_by: job-9", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, "log", "add", "--type", "mr.merged", "--ref", "mr:r!6")
+	_, err = runE(t, "intent", "run", edited.ID)
+	requireCode(t, err, "invalid_transition", 5)
+	mustRun(t, "intent", "due")
+	if got := getIntent(t, edited.ID); got.Status != "invalid" {
+		t.Fatalf("auto with a job's trigger: %+v", got)
+	}
+}
+
+// A fired intent made invalid by the tick is delivered again (the owner was
+// told it fired; now he is told it is invalid).
+func TestIntent_InvalidatedFiredIntentIsDueAgain(t *testing.T) {
+	intentSetup(t)
+	t.Setenv("AGMD_ACTOR", "job-7")
+	in := addIntent(t, "--when", "mr:r!1:merged", "--do", "x", "--auto", "mr-status x")
+	t.Setenv("AGMD_ACTOR", "agent-run")
+	mustRun(t, "log", "add", "--type", "mr.merged", "--ref", "mr:r!1")
+	mustRun(t, "intent", "delivered", in.ID)
+	due := intentDueJSON(t)
+	if ids(due.Due) != in.ID || due.Due[0].Status != "invalid" || due.Due[0].Delivered != nil {
+		t.Fatalf("due = %+v", due.Due)
+	}
+}
+
+// The lookback takes the earliest event by its time (data.at, else the
+// record's), whatever journal it is in; a merge wins over a close.
+func TestIntent_LookbackTakesTheEarliestEvent(t *testing.T) {
+	intentSetup(t)
+	// Merged in p, closed later without a project (log/_ is read first).
+	mustRun(t, "log", "add", "--type", "mr.merged", "--project", "p", "--ref", "mr:r!1")
+	mustRun(t, "log", "add", "--type", "mr.closed", "--ref", "mr:r!1")
+	if in := addIntent(t, "--when", "mr:r!1:merged", "--do", "x"); in.Status != "fired" || in.Fired.Outcome != "positive" {
+		t.Fatalf("merged then closed elsewhere: %+v", in)
+	}
+	// Closed first, then reopened and merged: the merge.
+	mustRun(t, "log", "add", "--type", "mr.closed", "--project", "p", "--ref", "mr:r!2")
+	mustRun(t, "log", "add", "--type", "mr.merged", "--ref", "mr:r!2")
+	if in := addIntent(t, "--when", "mr:r!2:merged", "--do", "x"); in.Fired == nil || in.Fired.Outcome != "positive" {
+		t.Fatalf("closed then merged: %+v", in)
+	}
+	// Reported out of order: the answer happened first by data.at, though
+	// the close was logged first and its journal is read first.
+	mustRun(t, "log", "add", "--type", "decision.closed", "--ref", "decision:t1", "--data", `{"at":"2026-12-01T10:00:00Z"}`)
+	ans := strings.Fields(mustRun(t, "log", "add", "--type", "decision.answered", "--project", "p", "--ref", "decision:t1",
+		"--data", `{"at":"2026-12-01T09:00:00Z"}`))[0]
+	in := addIntent(t, "--when", "decision:t1:answered", "--do", "x")
+	if in.Fired == nil || in.Fired.Outcome != "positive" || in.Fired.Event != ans {
+		t.Fatalf("earliest by data.at: %+v", in)
+	}
+	// Two ends of one job (one per task): the first.
+	first := strings.Fields(mustRun(t, "log", "add", "--type", "job.ended", "--project", "p", "--ref", "job:j1", "--key", "job.ended:j1:failed"))[0]
+	mustRun(t, "log", "add", "--type", "job.ended", "--ref", "job:j1", "--key", "job.ended:j1:done")
+	if in := addIntent(t, "--when", "job:j1:done", "--do", "x"); in.Fired == nil || in.Fired.Event != first || in.Fired.Outcome != "negative" {
+		t.Fatalf("earliest job end: %+v", in)
+	}
+}
+
+func TestIntent_ForAndNames(t *testing.T) {
+	registry := intentSetup(t)
+	_, err := runE(t, "intent", "add", "--for", "500ms", "--do", "x")
+	requireCode(t, err, "invalid_input", 2)
+	in := addIntent(t, "--for", "1500ms", "--do", "x")
+	at, perr := time.Parse(time.RFC3339, strings.TrimPrefix(in.When, "at:"))
+	if perr != nil || !at.After(time.Now()) {
+		t.Fatalf("--for 1500ms: %s", in.When)
+	}
+	// A task ref that climbs out of its project is refused before lookup.
+	run(t, "task", "new", "other", "--project", "q", "--content", "x")
+	for _, args := range [][]string{
+		{"intent", "add", "--when", "mr:r!1:merged", "--do", "x", "--task", "p/../q/other"},
+		{"intent", "add", "--when", "mr:r!1:merged", "--do", "x", "--project", "p", "--task", "../q/other"},
+		{"track", "-t", "p/../q/other", "-i", "Do something"},
+		{"track", "-p", "p", "-t", "../q/other", "-i", "Do something"},
+	} {
+		_, err := runE(t, args...)
+		requireCode(t, err, "invalid_input", 2)
+	}
+	_ = registry
+	// done on a cancelled intent says what reschedule says.
+	c := addIntent(t, "--when", "mr:r!9:merged", "--do", "x")
+	mustRun(t, "intent", "cancel", c.ID)
+	_, err = runE(t, "intent", "done", c.ID)
+	requireCode(t, err, "invalid_transition", 5)
+	if !strings.Contains(err.Error(), "file a new intent") {
+		t.Errorf("message: %v", err)
+	}
 }

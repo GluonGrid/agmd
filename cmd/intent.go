@@ -76,8 +76,13 @@ Commands:
   run         <id>                            (agent-run: fired -> running, or exit 5)
   delivered   <id>                            (agent-run: the owner has it)
 
+Who may change a trigger (reschedule, confirm): the orchestrator and the
+user any intent; anyone else only its own, never into check:, and it loses
+its --auto. trigger_by/trigger_at record who set it; a check: runs only
+when trigger_by is orchestrator or user.
+
 Exit codes: 2 bad arguments or trigger, 3 not found, 5 not allowed in the
-intent's status.`,
+intent's status, or not for this actor (forbidden).`,
 }
 
 var intentAddCmd = &cobra.Command{
@@ -261,7 +266,15 @@ func setIntentTrigger(reg *registry.Registry, in *Intent, when, forDur, expires 
 		if err != nil {
 			return intentTrigger{}, err
 		}
-		when = "at:" + now.Add(d).Truncate(time.Second).Format(time.RFC3339)
+		if d < time.Second {
+			return intentTrigger{}, newTaskError("invalid_input", "--for must be 1s or more")
+		}
+		// at: has whole seconds: round up, so the time stays in the future.
+		at := now.Add(d)
+		if t := at.Truncate(time.Second); !t.Equal(at) {
+			at = t.Add(time.Second)
+		}
+		when = "at:" + at.Format(time.RFC3339)
 	case when == "":
 		return intentTrigger{}, newTaskError("invalid_input", "--when is required: one of\n%s", intentTriggerForms)
 	}
@@ -396,12 +409,18 @@ func runIntentAdd(cmd *cobra.Command, args []string) error {
 			}
 			in.ExpiresAt = taskTimestamp(now.Add(d))
 		}
-	} else if tr, err = setIntentTrigger(reg, in, intentWhen, intentFor, intentExpires, now); err != nil {
-		return err
+	} else {
+		if tr, err = setIntentTrigger(reg, in, intentWhen, intentFor, intentExpires, now); err != nil {
+			return err
+		}
+		in.TriggerBy, in.TriggerAt = in.CreatedBy, in.CreatedAt
 	}
 	if taskRef != "" {
 		if in.Project == "" {
 			return newTaskError("invalid_input", "--task needs --project (or --task project/task)")
+		}
+		if err := validateName("task", taskRef); err != nil {
+			return err
 		}
 		task, err := resolveTaskRef(reg, in.Project, taskRef)
 		if err != nil {

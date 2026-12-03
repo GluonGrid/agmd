@@ -52,7 +52,11 @@ concurrent processes.
   (task state, journal) under the same lock, so an intent filed while its
   event arrives fires exactly once. A `task:`/`human:` trigger fires on
   `dependencySatisfied`, never on `Status == "completed"`. `check:` commands
-  run without the lock; the firing re-reads the intent under it.
+  run without the lock; the firing re-reads the intent under it. Only the
+  orchestrator or the user (`trustedActor`) may set a trigger that runs:
+  `retrigger` refuses others on an intent they did not file, refuses them
+  `check:`, drops `--auto`, and records `trigger_by`; `checkAllowed` and
+  `autoAllowed` read it.
 - `tests/integration/task_concurrency_test.go` runs a built binary as parallel
   subprocesses; add a case there when you add a new mutating command.
 

@@ -105,6 +105,9 @@ func runTrack(cmd *cobra.Command, args []string) error {
 	}
 	rec := &logRecord{Type: "track.declared", Project: project, Actor: logActor(""), Why: intent}
 	if taskRef != "" {
+		if err := validateName("task", taskRef); err != nil {
+			return err
+		}
 		task, err := resolveTaskRef(reg, project, taskRef)
 		if err != nil {
 			return err

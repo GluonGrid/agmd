@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"agmd/pkg/registry"
@@ -66,7 +67,7 @@ func runIntentDone(cmd *cobra.Command, args []string) error {
 		case intentDone:
 			return nil, "already done", nil
 		case intentCancelled:
-			return nil, "", refuseStatus(in, "reschedule it first")
+			return nil, "", refuseStatus(in, "file a new intent")
 		case intentSuspected:
 			return nil, "", refuseStatus(in, "confirm or dismiss it")
 		}
@@ -125,16 +126,34 @@ func runIntentConfirm(cmd *cobra.Command, args []string) error {
 }
 
 // retrigger gives a waiting intent its new trigger and looks back.
+//
+// Who may: the orchestrator and the user any intent; anyone else (a job,
+// the cli, a hook) only an intent it filed itself, never into a check:
+// trigger, and the intent loses its --auto command. The new trigger's
+// author and time are recorded (trigger_by, trigger_at).
 func retrigger(reg *registry.Registry, in *Intent, typ string, now time.Time) ([]*logRecord, string, error) {
+	actor := logActor("")
+	trusted := trustedActor(actor)
+	if !trusted && in.CreatedBy != actor {
+		return nil, "", newTaskError("forbidden", "intent %s was filed by %s: only the orchestrator, the user or %s may change its trigger (you are %s)", in.ID, in.CreatedBy, in.CreatedBy, actor)
+	}
+	if !trusted && strings.HasPrefix(strings.TrimSpace(intentWhen), "check:") {
+		return nil, "", newTaskError("forbidden", "only the orchestrator or the user may set a check: trigger (you are %s)", actor)
+	}
 	old := in.When
 	tr, err := setIntentTrigger(reg, in, intentWhen, intentFor, intentExpires, now)
 	if err != nil {
 		return nil, "", err
 	}
 	in.Reason, in.Note = "", ""
-	data := map[string]any{}
+	in.TriggerBy, in.TriggerAt = actor, taskTimestamp(now)
+	data := map[string]any{"by": actor}
 	if old != "" {
 		data["before"] = old
+	}
+	if !trusted && in.Auto != "" {
+		data["auto_dropped"] = in.Auto
+		in.Auto = ""
 	}
 	recs := []*logRecord{setIntentStatus(in, intentWaiting, typ, "", data)}
 	armed, err := armIntent(reg, in, tr, now)
@@ -164,10 +183,29 @@ func runIntentChecked(cmd *cobra.Command, args []string) error {
 	})
 }
 
-// autoAllowed: only the orchestrator or the user may file a command that
-// runs by itself (design 4.1).
+// trustedActor: the actors that may file what runs by itself (design 4.1).
+func trustedActor(actor string) bool {
+	return actor == "orchestrator" || actor == "user"
+}
+
+// triggerAuthor is who set the current trigger (older files: the filer).
+func triggerAuthor(in *Intent) string {
+	if in.TriggerBy != "" {
+		return in.TriggerBy
+	}
+	return in.CreatedBy
+}
+
+// checkAllowed: a check: trigger runs only when the orchestrator or the
+// user set it.
+func checkAllowed(in *Intent) bool {
+	return trustedActor(triggerAuthor(in))
+}
+
+// autoAllowed: an --auto command runs only when the orchestrator or the
+// user filed it and set its current trigger.
 func autoAllowed(in *Intent) bool {
-	return in.CreatedBy == "orchestrator" || in.CreatedBy == "user"
+	return trustedActor(in.CreatedBy) && trustedActor(triggerAuthor(in))
 }
 
 func runIntentRun(cmd *cobra.Command, args []string) error {
@@ -180,7 +218,7 @@ func runIntentRun(cmd *cobra.Command, args []string) error {
 		case in.Auto == "":
 			return nil, "", refuseStatus(in, "it has no --auto command")
 		case !autoAllowed(in):
-			return nil, "", refuseStatus(in, "filed by "+in.CreatedBy+", not by the orchestrator or the user")
+			return nil, "", refuseStatus(in, "filed by "+in.CreatedBy+", trigger set by "+triggerAuthor(in)+": not both by the orchestrator or the user")
 		}
 		return []*logRecord{setIntentStatus(in, intentRunning, "intent.running", "", map[string]any{"auto": in.Auto})}, "", nil
 	})
