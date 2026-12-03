@@ -234,11 +234,28 @@ func saveIntent(reg *registry.Registry, in *Intent, now time.Time) error {
 func assignIntentID(reg *registry.Registry, in *Intent, now time.Time) error {
 	for i := 0; i < 20; i++ {
 		in.ID = newIntentID(now)
-		if _, err := os.Stat(intentPath(reg, in)); os.IsNotExist(err) {
+		if !intentIDTaken(reg, in.ID) {
 			return nil
 		}
 	}
 	return fmt.Errorf("failed to find a free intent id")
+}
+
+// intentIDTaken: is id used in any project's folder? Ids are global
+// (findIntent looks in every folder), so one project's free id is not
+// enough.
+func intentIDTaken(reg *registry.Registry, id string) bool {
+	root := getIntentRoot(reg)
+	entries, _ := os.ReadDir(root)
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(root, e.Name(), id+".md")); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // createIntent writes a new intent (its id from assignIntentID).

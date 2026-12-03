@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -151,4 +152,37 @@ func countIntentRecords(t *testing.T, reg *registry.Registry, id, typ string) in
 		}
 	}
 	return n
+}
+
+// --for 90d is accepted also when the clock has a fraction of a second.
+func TestIntentAdd_For90DaysOnASubSecondClock(t *testing.T) {
+	c := newIntentClock(t)
+	c.now = c.now.Add(700 * time.Millisecond)
+	id := c.add("--for", "90d", "--do", "x")
+	in := c.status(id)
+	at, err := time.Parse(time.RFC3339, strings.TrimPrefix(in.When, "at:"))
+	if err != nil || !at.After(c.now) || at.Sub(c.now) > maxIntentWindow {
+		t.Fatalf("--for 90d: %s (now %s)", in.When, c.now)
+	}
+	c.now = c.now.Add(300 * time.Millisecond)
+	if id := c.add("--for", "1s", "--do", "x"); !strings.HasPrefix(c.status(id).When, "at:") {
+		t.Fatal("--for 1s")
+	}
+}
+
+// An id is free only when no project's folder has it.
+func TestIntentIDTaken_LooksInEveryProject(t *testing.T) {
+	c := newIntentClock(t)
+	c.run("task", "new", "a", "--project", "q", "--content", "x")
+	other := c.add("--when", "task:q/a:completed", "--do", "x")
+	if !intentIDTaken(c.reg, other) {
+		t.Fatalf("%s in intent/q is not seen as taken", other)
+	}
+	if intentIDTaken(c.reg, "int-20261203-1000-0000") {
+		t.Fatal("a free id is taken")
+	}
+	in := &Intent{Project: "p"}
+	if err := assignIntentID(c.reg, in, c.now); err != nil || in.ID == other {
+		t.Fatalf("assignIntentID = %q, %v", in.ID, err)
+	}
 }

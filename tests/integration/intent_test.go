@@ -792,3 +792,44 @@ func TestIntent_ForAndNames(t *testing.T) {
 		t.Errorf("message: %v", err)
 	}
 }
+
+// "agents/" (an unset variable after the slash) names no task: refused in
+// track and intent add, never taken as "no task" with an empty reason.
+func TestIntent_EmptyTaskAfterTheSlashIsRefused(t *testing.T) {
+	registry := intentSetup(t)
+	before := len(journal(t, registry, "p"))
+	for _, args := range [][]string{
+		{"track", "-t", "p/", "-i", "Do something"},
+		{"track", "-p", "p", "-t", "p/", "-i", "Do something"},
+		{"track", "-t", "/a", "-i", "Do something"},
+		{"track", "-t", "p/ ", "-i", "Do something"},
+		{"intent", "add", "--when", "mr:r!1:merged", "--do", "x", "--task", "p/"},
+		{"intent", "add", "--when", "mr:r!1:merged", "--do", "x", "--project", "p", "--task", "p/"},
+		{"intent", "add", "--when", "mr:r!1:merged", "--do", "x", "--task", "/a"},
+	} {
+		_, err := runE(t, args...)
+		requireCode(t, err, "invalid_input", 2)
+	}
+	if n := len(journal(t, registry, "p")); n != before {
+		t.Fatalf("refused commands wrote %d records", n-before)
+	}
+	if fileExists(filepath.Join(registry, "intent")) {
+		t.Error("a refused intent add wrote an intent")
+	}
+}
+
+// A huge count of days or weeks must not wrap around into a short time.
+func TestIntent_HugeDurationsAreRefused(t *testing.T) {
+	intentSetup(t)
+	for _, args := range [][]string{
+		{"--when", "mr:r!1:merged", "--expires", "213504d"},
+		{"--when", "mr:r!1:merged", "--expires", "30500w"},
+		{"--when", "mr:r!1:merged", "--expires", "99999999999999999999d"},
+		{"--for", "213504d"},
+		{"--for", "99999999999999999999w"},
+		{"--for", "9999999999h"},
+	} {
+		_, err := runE(t, append([]string{"intent", "add", "--do", "x"}, args...)...)
+		requireCode(t, err, "invalid_input", 2)
+	}
+}

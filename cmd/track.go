@@ -63,6 +63,18 @@ func init() {
 	trackCmd.Flags().StringVarP(&trackIntent, "intent", "i", "", "What you are about to do, one line (8 to 200 characters)")
 }
 
+// validateTaskRefParts checks both halves of a project/task reference:
+// neither may be empty ("agents/", "/fix") or unsafe.
+func validateTaskRefParts(project, task string) error {
+	if strings.TrimSpace(project) == "" || strings.TrimSpace(task) == "" {
+		return newTaskError("invalid_input", "'%s/%s' needs a project and a task name", project, task)
+	}
+	if err := validateName("project", project); err != nil {
+		return err
+	}
+	return validateName("task", task)
+}
+
 func runTrack(cmd *cobra.Command, args []string) error {
 	intent, noTask := strings.TrimSpace(trackIntent), strings.TrimSpace(trackNoTask)
 	project, taskRef := strings.TrimSpace(trackProject), strings.TrimSpace(trackTask)
@@ -85,6 +97,11 @@ func runTrack(cmd *cobra.Command, args []string) error {
 		return newTaskError("invalid_input", "--no-task must be one line")
 	}
 	if p, t, ok := parseTaskRef(taskRef); ok {
+		// "agents/" (an unset variable) names no task: refuse it rather
+		// than fall through to a declaration with no task and no reason.
+		if err := validateTaskRefParts(p, t); err != nil {
+			return err
+		}
 		if project != "" && project != p {
 			return newTaskError("invalid_input", "-t %s names project '%s', but -p is '%s'", taskRef, p, project)
 		}

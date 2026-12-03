@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"strconv"
@@ -234,10 +235,14 @@ func parseIntentDuration(flag, raw string) (time.Duration, error) {
 	raw = strings.TrimSpace(raw)
 	var d time.Duration
 	if m := intentDurationRE.FindStringSubmatch(raw); m != nil {
-		n, _ := strconv.Atoi(m[1])
 		unit := 24 * time.Hour
 		if m[2] == "w" {
 			unit *= 7
+		}
+		// A huge count would wrap around int64 into a short duration.
+		n, err := strconv.ParseInt(m[1], 10, 64)
+		if err != nil || n > int64(math.MaxInt64/unit) {
+			return 0, newTaskError("invalid_input", "invalid --%s '%s': too long", flag, raw)
 		}
 		d = time.Duration(n) * unit
 	} else {
@@ -269,12 +274,9 @@ func setIntentTrigger(reg *registry.Registry, in *Intent, when, forDur, expires 
 		if d < time.Second {
 			return intentTrigger{}, newTaskError("invalid_input", "--for must be 1s or more")
 		}
-		// at: has whole seconds: round up, so the time stays in the future.
-		at := now.Add(d)
-		if t := at.Truncate(time.Second); !t.Equal(at) {
-			at = t.Add(time.Second)
-		}
-		when = "at:" + at.Format(time.RFC3339)
+		// at: has whole seconds. Cut down, not up: with d of 1s or more
+		// the time stays in the future, and --for 90d stays within 90 days.
+		when = "at:" + now.Add(d).Truncate(time.Second).Format(time.RFC3339)
 	case when == "":
 		return intentTrigger{}, newTaskError("invalid_input", "--when is required: one of\n%s", intentTriggerForms)
 	}
@@ -377,6 +379,9 @@ func runIntentAdd(cmd *cobra.Command, args []string) error {
 	}
 	project, taskRef := strings.TrimSpace(intentProject), strings.TrimSpace(intentTask)
 	if p, t, ok := parseTaskRef(taskRef); ok {
+		if err := validateTaskRefParts(p, t); err != nil {
+			return err
+		}
 		if project != "" && project != p {
 			return newTaskError("invalid_input", "--task %s names project '%s', but --project is '%s'", taskRef, p, project)
 		}
