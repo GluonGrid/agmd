@@ -216,3 +216,50 @@ func TestNoteAppendRefusesOversizedStdin(t *testing.T) {
 		t.Fatal("note changed")
 	}
 }
+
+func TestNoteShowListsMediaPaths(t *testing.T) {
+	setupNoteFixtures(t)
+	media := t.TempDir()
+	t.Setenv("AGMD_NOTES_MEDIA", media)
+	dir := filepath.Join(media, "demo-app", "release-checklist-1-4")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "spec.pdf"), "x")
+	writeFile(t, filepath.Join(dir, "pic.png"), "x")
+	outside := filepath.Join(t.TempDir(), "secret")
+	writeFile(t, outside, "x")
+	if err := os.Symlink(outside, filepath.Join(dir, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runE(t, "note", "append", "release-checklist-1-4", "--project", "demo-app", "--",
+		"[spec](media/spec.pdf) ![p](media/pic.png) [again](media/spec.pdf) [l](media/link.txt) [gone](media/gone.txt) [x](media/../x) [h](media/.hid)"); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := runE(t, "note", "show", "release-checklist-1-4", "--project", "demo-app")
+	tail := out[strings.Index(out, "files and pictures"):]
+	want := "files and pictures of this note:\n  " + filepath.Join(dir, "spec.pdf") + "\n  " + filepath.Join(dir, "pic.png") + "\n"
+	if tail != want {
+		t.Fatalf("media block:\n%q\nwant\n%q", tail, want)
+	}
+
+	// no media folder: the text only
+	t.Setenv("AGMD_NOTES_MEDIA", filepath.Join(media, "nowhere"))
+	out, _ = runE(t, "note", "show", "release-checklist-1-4", "--project", "demo-app")
+	if strings.Contains(out, "files and pictures") {
+		t.Fatalf("unexpected block: %q", out)
+	}
+
+	// the slug folder is a link: not followed
+	t.Setenv("AGMD_NOTES_MEDIA", media)
+	if err := os.Rename(dir, dir+"-real"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir+"-real", dir); err != nil {
+		t.Fatal(err)
+	}
+	out, _ = runE(t, "note", "show", "release-checklist-1-4", "--project", "demo-app")
+	if strings.Contains(out, "files and pictures") {
+		t.Fatalf("followed a linked folder: %q", out)
+	}
+}

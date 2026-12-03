@@ -146,7 +146,7 @@ agmd task emoji 🚀                        # Show an emoji next to the project 
 ```bash
 agmd note list                                 # slug, title, last updated (newest first)
 agmd note list --all                           # the projects that have notes
-agmd note show login-screen-inspiration        # the text, with the title as a heading
+agmd note show login-screen-inspiration        # the text, with the title as a heading, then the absolute paths of the files and pictures it names (media root: $AGMD_NOTES_MEDIA, default ~/agents/app/notes-media; only existing regular files, links are skipped)
 agmd note new --title "API naming" "first line" # prints the slug: api-naming
 agmd note append api-naming -- "- [ ] check the docs"   # a TEXT starting with - goes after --
 echo "from stdin" | agmd note append api-naming -

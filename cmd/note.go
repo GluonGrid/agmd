@@ -26,7 +26,9 @@ repo folder name, as for tasks; override with --project or --repo-path.
 
   list [--all]                 the notes of the project (slug, title, updated);
                                --all: the projects that have notes
-  show SLUG                    the note's text
+  show SLUG                    the note's text, then the paths of its files and
+                               pictures (in $AGMD_NOTES_MEDIA, default
+                               ~/agents/app/notes-media)
   new --title T [TEXT|-]       a new note (TEXT, or - for stdin); prints its slug
   append SLUG TEXT|-           adds TEXT as a new paragraph (a link alone on its
                                line shows as a card in the app)
@@ -167,6 +169,15 @@ func runNoteShow(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(out, "# %s\n", n.Title)
 	}
 	fmt.Fprint(out, n.Body)
+	if media := noteMediaPaths(project, n.Slug, n.Body); len(media) > 0 {
+		if !strings.HasSuffix(n.Body, "\n") {
+			fmt.Fprintln(out)
+		}
+		fmt.Fprintln(out, "\nfiles and pictures of this note:")
+		for _, p := range media {
+			fmt.Fprintf(out, "  %s\n", p)
+		}
+	}
 	return nil
 }
 
