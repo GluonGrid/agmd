@@ -36,7 +36,8 @@ concurrent processes.
   task's state only (`ruleFunc` reads, `applyRule` writes), makes its
   change before the event is written, and records it as a `task.*` record
   with `data.event`. A rule that would change or comment a completed task
-  is refused (`rule.refused`, exit 5). `ruleFor` returns nil for `task.*`,
+  is refused (`rule.refused`, exit 5); the one exception is mr.opened taking
+  back a task its own job completed (`takeBackBlocker`). `ruleFor` returns nil for `task.*`,
   `rule.*` and `intent.*`: a record agmd writes never triggers a rule. A new
   rule gets a test in `tests/integration/log_rules_test.go` (applied twice,
   on a completed task, in shadow).
