@@ -2,6 +2,7 @@ package integration
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -45,7 +46,7 @@ func TestTaskMove_KeepsIdentityTextCommentsAndFlags(t *testing.T) {
 	run(t, "task", "comment", "merge-pr", "first note", "--project", "from", "--author", "a1")
 	before := showIn(t, "from", "merge-pr")
 
-	out, err := runE(t, "task", "move", "merge-pr", "--project", "from", "--to-project", "to", "--author", "mover", "--json")
+	out, err := runE(t, "task", "move", "merge-pr", "--project", "from", "--to-project", "to", "--author", "mover", "--json", "--create")
 	if err != nil {
 		t.Fatalf("move: %v\n%s", err, out)
 	}
@@ -83,7 +84,7 @@ func TestTaskMove_KeepsIdentityTextCommentsAndFlags(t *testing.T) {
 	// The project/task form works as well, and a completed task keeps its completion time.
 	run(t, "task", "status", "merge-pr", "completed", "--project", "to")
 	done := showIn(t, "to", "merge-pr")
-	run(t, "task", "move", "to/merge-pr", "--to-project", "third")
+	run(t, "task", "move", "to/merge-pr", "--to-project", "third", "--create")
 	if moved := showIn(t, "third", "merge-pr"); moved.Status != "completed" || moved.CompletedAt != done.CompletedAt {
 		t.Errorf("completed task after move = %+v", moved)
 	}
@@ -125,7 +126,7 @@ func TestTaskMove_Refusals(t *testing.T) {
 	}
 	// Once the dependency is removed, both can move.
 	run(t, "task", "dep", "remove", "top", "base", "--project", "from")
-	if _, err := runE(t, "task", "move", "top", "--project", "from", "--to-project", "to"); err != nil {
+	if _, err := runE(t, "task", "move", "top", "--project", "from", "--to-project", "to", "--create"); err != nil {
 		t.Errorf("move after dep remove: %v", err)
 	}
 }
@@ -136,12 +137,12 @@ func TestTaskMove_ClaimByAnotherWorkflowRefusedOwnClaimMoves(t *testing.T) {
 	run(t, "task", "new", "job", "--project", "from", "--content", "J")
 	run(t, "task", "assign", "job", "--project", "from", "--workflow-id", "wf-1")
 
-	_, err := runE(t, "task", "move", "job", "--project", "from", "--to-project", "to")
+	_, err := runE(t, "task", "move", "job", "--project", "from", "--to-project", "to", "--create")
 	requireCode(t, err, "conflict", 6)
-	_, err = runE(t, "task", "move", "job", "--project", "from", "--to-project", "to", "--workflow-id", "wf-2")
+	_, err = runE(t, "task", "move", "job", "--project", "from", "--to-project", "to", "--create", "--workflow-id", "wf-2")
 	requireCode(t, err, "conflict", 6)
 
-	if _, err := runE(t, "task", "move", "job", "--project", "from", "--to-project", "to", "--workflow-id", "wf-1"); err != nil {
+	if _, err := runE(t, "task", "move", "job", "--project", "from", "--to-project", "to", "--create", "--workflow-id", "wf-1"); err != nil {
 		t.Fatalf("move by the claim holder: %v", err)
 	}
 	moved := showIn(t, "to", "job")
@@ -188,5 +189,37 @@ func TestTaskCommentDelete(t *testing.T) {
 	run(t, "task", "comment", "c", "--delete", "1", "--project", "p", "--author", "a1")
 	if got := showIn(t, "p", "c").Comments; len(got) != 0 {
 		t.Errorf("comments left = %+v", got)
+	}
+}
+
+func TestTaskMove_RequiresExistingTargetUnlessCreate(t *testing.T) {
+	setup(t)
+	chdir(t)
+	run(t, "task", "new", "a", "--project", "agents", "--content", "x")
+	run(t, "task", "new", "b", "--project", "src", "--content", "x")
+
+	_, err := runE(t, "task", "move", "b", "--project", "src", "--to-project", "agnets")
+	requireCode(t, err, "invalid_input", 2)
+	if err == nil || !strings.Contains(err.Error(), "does not exist") || !strings.Contains(err.Error(), "did you mean agents?") || !strings.Contains(err.Error(), "--create") {
+		t.Errorf("refusal should name the close project and --create: %v", err)
+	}
+	if fileExists(filepath.Join(os.Getenv("AGMD_HOME"), "task", "agnets")) {
+		t.Error("refused move created the project")
+	}
+	if _, err := runE(t, "task", "show", "b", "--project", "src"); err != nil {
+		t.Errorf("task must stay in source: %v", err)
+	}
+
+	// Unrelated name: refused without a suggestion; --create makes it.
+	_, err = runE(t, "task", "move", "b", "--project", "src", "--to-project", "zzzzzzzz")
+	requireCode(t, err, "invalid_input", 2)
+	if strings.Contains(err.Error(), "did you mean") {
+		t.Errorf("no suggestion expected: %v", err)
+	}
+	if out, err := runE(t, "task", "move", "b", "--project", "src", "--to-project", "zzzzzzzz", "--create"); err != nil {
+		t.Fatalf("--create: %v\n%s", err, out)
+	}
+	if showIn(t, "zzzzzzzz", "b").Project != "zzzzzzzz" {
+		t.Error("task not in created project")
 	}
 }
