@@ -90,7 +90,11 @@ Rules (an event with --task changes the task, in the same lock):
 A rule that would change or comment a completed task is refused; the same
 terminal event again (another key) is journal-only. job.queued, mr.opened
 and mr.reviewed after the end of their job or request: rule.skipped, exit 0.
---shadow writes rule.would and changes nothing.`,
+--shadow writes rule.would and changes nothing.
+
+Intents: mr.merged/closed, job.ended, decision.*, deploy.* (matched by
+--ref) and every task.* record fire the waiting intents they match (see
+'agmd intent --help'). A shadow event fires nothing.`,
 }
 
 var logAddCmd = &cobra.Command{
@@ -172,7 +176,7 @@ func runLogAdd(cmd *cobra.Command, args []string) error {
 		return newTaskError("invalid_input", "--type is required")
 	}
 	if !logEventTypes[typ] {
-		return newTaskError("invalid_input", "unknown event type '%s' (task.*, rule.* and intent.* are written by agmd itself)", typ)
+		return newTaskError("invalid_input", "unknown event type '%s' (task.*, rule.*, intent.* and track.* are written by agmd itself)", typ)
 	}
 	project, taskRef := strings.TrimSpace(logProject), strings.TrimSpace(logTask)
 	if p, t, ok := parseTaskRef(taskRef); ok {

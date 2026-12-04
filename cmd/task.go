@@ -144,7 +144,7 @@ func newTaskError(code, format string, args ...interface{}) error {
 		exitCode = 3
 	case "project_mismatch", "completed":
 		exitCode = 4
-	case "invalid_transition", "rule_refused":
+	case "invalid_transition", "rule_refused", "forbidden":
 		exitCode = 5
 	case "conflict":
 		exitCode = 6
