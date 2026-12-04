@@ -191,7 +191,7 @@ func TestLog_EveryChangingCommandWritesOneRecord(t *testing.T) {
 
 	do("task", "dep", "remove", "a", "b")
 	w.next("task.dep")
-	do("task", "move", "b", "--to-project", "q")
+	do("task", "move", "b", "--to-project", "q", "--create")
 	requireChange(t, w.next("task.moved")[0], "b", "project", "p", "q")
 	if q := journal(t, registry, "q"); len(q) != 1 || q[0].Type != "task.moved" || q[0].Task != "b" {
 		t.Fatalf("target journal = %+v", q)

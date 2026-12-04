@@ -136,7 +136,7 @@ func TestTaskRunFields_KeptAcrossMoveReplaceReopen(t *testing.T) {
 		t.Errorf("old after reopen = %v", got)
 	}
 
-	if out, err := runE(t, "task", "move", "old", "--project", "p", "--to-project", "q"); err != nil {
+	if out, err := runE(t, "task", "move", "old", "--project", "p", "--to-project", "q", "--create"); err != nil {
 		t.Fatalf("move: %v\n%s", err, out)
 	}
 	if got := runFieldsIn(t, "q", "old"); !reflect.DeepEqual(got, want) {

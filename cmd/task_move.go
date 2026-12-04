@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -18,6 +19,7 @@ import (
 
 var taskMoveToProject string
 var taskMoveAuthor string
+var taskMoveCreate bool
 
 var taskMoveCmd = &cobra.Command{
 	Use:   "move <task> --to-project <project>",
@@ -28,7 +30,9 @@ updated_at records the move. The task gets a comment "Moved from project
 '<from>'." (author from --author, $AGMD_AUTHOR, or "user").
 
 Refused with:
-  invalid_input (2)       --to-project is missing, invalid or the same project
+  invalid_input (2)       --to-project is missing, invalid, the same project,
+                          or does not exist (pass --create to create it; the
+                          refusal names existing projects with a similar name)
   conflict (6)            the task has dependencies or dependents (they would
                           cross projects: remove them with 'task dep remove'
                           first), the target already has a task with that name
@@ -48,6 +52,7 @@ func init() {
 	taskMoveCmd.Flags().StringVar(&taskProject, "project", "", "Project the task is in (stable selector, overrides automatic resolution)")
 	taskMoveCmd.Flags().StringVar(&taskRepoPath, "repo-path", "", "Resolve project from this repository path (worktree-aware)")
 	taskMoveCmd.Flags().StringVar(&taskMoveToProject, "to-project", "", "Project to move the task to (required)")
+	taskMoveCmd.Flags().BoolVar(&taskMoveCreate, "create", false, "Create the target project if it does not exist")
 	taskMoveCmd.Flags().StringVar(&taskWorkflowID, "workflow-id", "", "Your workflow id: a claim you hold moves with the task")
 	taskMoveCmd.Flags().StringVar(&taskMoveAuthor, "author", "", "Who moves it, recorded in a comment (default $AGMD_AUTHOR or \"user\")")
 }
@@ -196,6 +201,11 @@ func runTaskMove(cmd *cobra.Command, args []string) error {
 	if fromProject == toProject {
 		return newTaskError("invalid_input", "task is already in project '%s'", toProject)
 	}
+	if !taskMoveCreate {
+		if err := requireExistingProject(reg, toProject); err != nil {
+			return err
+		}
+	}
 	unlock, err := lockTwoProjects(reg, fromProject, toProject)
 	if err != nil {
 		return err
@@ -230,4 +240,52 @@ func runTaskMove(cmd *cobra.Command, args []string) error {
 	green := color.New(color.FgGreen).SprintFunc()
 	fmt.Printf("%s Moved task '%s' from '%s' to '%s'\n", green("✓"), task.Name, fromProject, toProject)
 	return nil
+}
+
+// requireExistingProject refuses a target project that has no task directory,
+// so a mistyped name does not silently create a new project.
+func requireExistingProject(reg *registry.Registry, project string) error {
+	if info, err := os.Stat(getTaskDir(reg, project)); err == nil && info.IsDir() {
+		return nil
+	}
+	msg := fmt.Sprintf("project '%s' does not exist; pass --create to create it", project)
+	entries, _ := os.ReadDir(filepath.Join(reg.BasePath, "task"))
+	var close []string
+	for _, e := range entries {
+		n := e.Name()
+		if e.IsDir() && !strings.HasPrefix(n, ".") && similarName(project, n) {
+			close = append(close, n)
+		}
+	}
+	if len(close) > 0 {
+		sort.Strings(close)
+		msg += "; did you mean " + strings.Join(close, ", ") + "?"
+	}
+	return newTaskError("invalid_input", "%s", msg)
+}
+
+// similarName: one contains the other, or the edit distance is at most 2.
+func similarName(a, b string) bool {
+	a, b = strings.ToLower(a), strings.ToLower(b)
+	if strings.Contains(a, b) || strings.Contains(b, a) {
+		return true
+	}
+	ra, rb := []rune(a), []rune(b)
+	prev := make([]int, len(rb)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		cur := make([]int, len(rb)+1)
+		cur[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+		}
+		prev = cur
+	}
+	return prev[len(rb)] <= 2
 }
