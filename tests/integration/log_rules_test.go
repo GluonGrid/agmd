@@ -381,7 +381,7 @@ func TestLogRules_CompletedTaskGuard(t *testing.T) {
 			t.Fatalf("%s output = %q", typ, out)
 		}
 		recs := w.next(typ, "rule.refused")
-		if recs[1].Why != "task is completed" || recs[1].Data["rule"] != typ {
+		if !strings.HasPrefix(recs[1].Why, "task is completed") || recs[1].Data["rule"] != typ { // mr.opened says why it is not taken back
 			t.Fatalf("%s: rule.refused = %+v", typ, recs[1])
 		}
 	}

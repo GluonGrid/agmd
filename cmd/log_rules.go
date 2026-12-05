@@ -20,7 +20,9 @@ import (
 // Every rule is written on the state of the task, not on what came before,
 // so events may arrive in any order and twice. Two guards hold for all:
 //   - a completed task gets no comment and no change: a rule that would
-//     change or comment one writes rule.refused instead (exit 5). A rule that
+//     change or comment one writes rule.refused instead (exit 5). One
+//     exception: mr.opened takes back a task the request's own job
+//     completed (takeBackBlocker). A rule that
 //     has nothing to do on a completed task (job.ended, mr.closed: it holds
 //     no claim) and the deploy rules leave it alone: the event is in the
 //     journal only;
@@ -38,11 +40,12 @@ type ruleFunc func(ev *ruleEvent, st ruleState) ruleOutcome
 type ruleEvent struct {
 	rec    *logRecord
 	data   map[string]any
-	job    string // job.*: the jid of --ref job:<jid>
-	repo   string // mr.*: --ref mr:<repo>!<n>
-	mr     string // the number
-	url    string // mr.*: data.url, else the ref
-	status string // job.ended: data.status, else the key's last part
+	job    string    // job.*: the jid of --ref job:<jid>
+	repo   string    // mr.*: --ref mr:<repo>!<n>
+	mr     string    // the number
+	url    string    // mr.*: data.url, else the ref
+	status string    // job.ended: data.status, else the key's last part
+	at     time.Time // when it happened: data.at, else when it was reported
 }
 
 // ruleState is the task as the rules see it.
@@ -55,6 +58,11 @@ type ruleState struct {
 	// merged", ...), read from the journal for job.queued, mr.opened and
 	// mr.reviewed. A terminal event wins over a later non-terminal one.
 	ended string
+	// Of a completed task: the claim it kept when it was completed (the
+	// job that completed it) and why it may not be reopened (a dependent
+	// built on it), for mr.opened's take-back.
+	doneBy      string
+	reopenBlock string
 }
 
 // ruleOutcome is what a rule does. The zero value does nothing.
@@ -67,6 +75,7 @@ type ruleOutcome struct {
 	refused string // the rule refuses: why
 	skipped string // the job or request already ended: why (rule.skipped, exit 0)
 	nothing string // why the rule does nothing (for output and rule.would)
+	reopen  bool   // leaves completed (mr.opened's take-back only)
 }
 
 func (o ruleOutcome) changes() bool {
@@ -242,9 +251,13 @@ func ruleMROpened(ev *ruleEvent, st ruleState) ruleOutcome {
 	if out, ok := skippedEnded(ev, st); ok {
 		return out
 	}
+	reopen := false
 	switch {
 	case st.task.Status == "completed":
-		return ruleOutcome{refused: refusedCompleted}
+		if why := takeBackBlocker(ev, st); why != "" {
+			return ruleOutcome{refused: refusedCompleted + ": " + why}
+		}
+		reopen = true
 	case st.task.Human:
 		return ruleOutcome{refused: refusedHuman(st.task)}
 	case ev.isHoldOfThisMR(st.holder):
@@ -254,8 +267,51 @@ func ruleMROpened(ev *ruleEvent, st ruleState) ruleOutcome {
 	if !dataBool(ev.data, "review", true) {
 		state, words = "merge-wait", "Waits for the merge"
 	}
-	return ruleOutcome{record: "task.claimed", status: "in_progress", holder: ptr(mrHold(state, ev.repo, ev.mr)),
+	out := ruleOutcome{record: "task.claimed", status: "in_progress", holder: ptr(mrHold(state, ev.repo, ev.mr)),
 		comment: words + ": " + ev.url}
+	if reopen {
+		// The usual flow: the worker completes its task, then opens the
+		// request; the change is live only after the merge.
+		out.record, out.reopen = "task.reopened", true
+		out.comment += " (taken back from completed: job " + dataString(ev.data, "job") + " completed it before its request)"
+	}
+	return out
+}
+
+// takeBackWindow: how long after its completion a task can still be taken
+// back by the request of the job that completed it.
+const takeBackWindow = 24 * time.Hour
+
+// takeBackBlocker says why mr.opened may not take back the completed task
+// ("" = it may): only a task completed by the request's own job (data.job,
+// whose claim the completion kept), at most takeBackWindow before the
+// event, not for the human, and with no dependent built on it. A claim of
+// this request is a take-back that failed after the claim was saved: its
+// retry goes on.
+func takeBackBlocker(ev *ruleEvent, st ruleState) string {
+	jid := dataString(ev.data, "job")
+	switch {
+	case jid == "":
+		return "the event names no job (data.job)"
+	case st.task.Human:
+		return refusedHuman(st.task)
+	case st.doneBy != jobWorkflow(jid) && !ev.isHoldOfThisMR(st.doneBy):
+		by := st.doneBy
+		if by == "" {
+			by = "no claim"
+		}
+		return "not completed by job " + jid + " (" + by + ")"
+	case st.reopenBlock != "":
+		return st.reopenBlock
+	}
+	done, err := time.Parse(time.RFC3339, st.task.CompletedAt)
+	if err != nil {
+		return "no completion time"
+	}
+	if ev.at.Sub(done) > takeBackWindow {
+		return "completed more than " + takeBackWindow.String() + " before the request"
+	}
+	return ""
 }
 
 // alreadyHeld: the hold is in place; a hold whose status was not saved (a
@@ -390,7 +446,9 @@ func loadRuleState(reg *registry.Registry, project string, task *Task, now time.
 	if err != nil {
 		return st, nil, fmt.Errorf("failed to load assignments: %w", err)
 	}
-	if a, ok := assignments[task.ID]; ok && task.Status != "completed" {
+	if a, ok := assignments[task.ID]; ok && task.Status == "completed" {
+		st.doneBy = a.WorkflowID
+	} else if ok {
 		st.holder = a.WorkflowID
 		ttl, err := envClaimTTL()
 		if err != nil {
@@ -404,6 +462,13 @@ func loadRuleState(reg *registry.Registry, project string, task *Task, now time.
 	}
 	for _, c := range comments {
 		st.comments = append(st.comments, c.Body)
+	}
+	if task.Status == "completed" {
+		tasks, err := loadProjectTasks(reg, project)
+		if err != nil {
+			return st, nil, fmt.Errorf("failed to load tasks: %w", err)
+		}
+		st.reopenBlock = reopenBlocker(task, tasks, assignments)
 	}
 	return st, assignments, nil
 }
@@ -501,7 +566,13 @@ func applyRule(reg *registry.Registry, project, evType string, st ruleState, ass
 			}
 		}
 	}
-	if out.status != "" && out.status != task.Status {
+	if out.reopen && task.Status == "completed" {
+		// reopenTask's change without its comment: the rule's says why.
+		task.Status, task.CompletedAt, task.CompletionCountsAt = out.status, "", ""
+		if err := saveTask(task); err != nil {
+			return partial(fmt.Errorf("failed to save task: %w", err))
+		}
+	} else if out.status != "" && out.status != task.Status {
 		if err := setTaskStatus(task, out.status); err != nil {
 			return partial(err)
 		}
@@ -587,6 +658,10 @@ func addEventWithRule(reg *registry.Registry, rec *logRecord, task *Task, data m
 			return "", false, nil, err
 		}
 		st.ended = endedBefore(ends, dataString(data, "at"))
+	}
+	ev.at = now
+	if at, err := time.Parse(time.RFC3339, dataString(data, "at")); err == nil {
+		ev.at = at
 	}
 	out, res := planRule(ev, st, rule)
 	rec.ID = newLogID(now)

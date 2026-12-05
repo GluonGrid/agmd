@@ -81,9 +81,11 @@ Rules (an event with --task changes the task, in the same lock):
   job.beat           heartbeat of job-<jid>'s claims
   job.ended          release what job-<jid> still holds, comment
   mr.opened          hold in-review-<repo>-mr<n> (data.review=false:
-                     merge-wait-...), comment the link
+                     merge-wait-...), comment the link; takes back a
+                     task its own job (data.job) completed within 24h
   mr.reviewed        hold merge-wait-<repo>-mr<n>, comment the verdict
-  mr.merged          completed, comment "Merged: <url>"
+  mr.merged          completed (also under a live job's claim), comment
+                     "Merged: <url>"
   mr.closed          release this request's hold, comment
   decision.answered  with data.settles=true: completed, comment the answer
   deploy.*           comment on an open task (a completed one: journal only)
