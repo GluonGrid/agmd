@@ -32,6 +32,8 @@ repo folder name, as for tasks; override with --project or --repo-path.
   new --title T [TEXT|-]       a new note (TEXT, or - for stdin); prints its slug
   append SLUG TEXT|-           adds TEXT as a new paragraph (a link alone on its
                                line shows as a card in the app)
+                               new and append link the project's tasks the text
+                               names (a-b anywhere, any name as ` + "`code`" + `; 100 at most)
   path SLUG                    the file: read it, write only through this command
 
 The slug comes from the title (lowercase a-z 0-9 joined by -, at most 60
@@ -208,7 +210,11 @@ func runNoteNew(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
-	n, err := createNote(reg, project, noteTitle, body, noteTasks)
+	tasks := noteTasks
+	if named := mentionedTasks(body, projectTaskNames(reg, project)); len(named) > 0 {
+		tasks = strings.Join(append(cleanNoteTasks(noteTasks), named...), ", ")
+	}
+	n, err := createNote(reg, project, noteTitle, body, tasks)
 	if err != nil {
 		return err
 	}
@@ -225,7 +231,7 @@ func runNoteAppend(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	n, err := appendNote(reg, project, args[0], text)
+	n, err := appendNote(reg, project, args[0], text, mentionedTasks(text, projectTaskNames(reg, project)))
 	if err != nil {
 		return err
 	}

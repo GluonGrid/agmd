@@ -202,8 +202,8 @@ func cleanNoteTasks(s string) []string {
 			out = append(out, t)
 		}
 	}
-	if len(out) > 20 {
-		out = out[:20]
+	if len(out) > noteTasksMax {
+		out = out[:noteTasksMax]
 	}
 	return out
 }
@@ -414,7 +414,8 @@ func createNote(reg *registry.Registry, project, title, body, tasks string) (*no
 }
 
 // appendNote adds text as a new paragraph at the end of the note.
-func appendNote(reg *registry.Registry, project, slug, text string) (*note, error) {
+// link: tasks to add to the note's tasks field (the ones the text names).
+func appendNote(reg *registry.Registry, project, slug, text string, link []string) (*note, error) {
 	if len(text) > noteBodyMax { // measured before the trim, so blank lines cannot hide a cut
 		return nil, newTaskError("invalid_input", "the text is too long (512 KB at most)")
 	}
@@ -443,6 +444,9 @@ func appendNote(reg *registry.Registry, project, slug, text string) (*note, erro
 	body = strings.TrimRight(body, "\n") + sep + text + "\n"
 	if len(body) > noteBodyMax {
 		return nil, newTaskError("invalid_input", "the note is too long (512 KB at most)")
+	}
+	if len(link) > 0 {
+		meta["tasks"] = strings.Join(append(cleanNoteTasks(meta["tasks"]), link...), ", ")
 	}
 	meta["updated"] = noteNow()
 	out := renderNote(meta, body)
