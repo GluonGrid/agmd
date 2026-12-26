@@ -2,6 +2,7 @@ package integration
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -105,7 +106,7 @@ func TestTaskCard_SetChangeAndClearEachField(t *testing.T) {
 }
 
 func TestTaskCard_Refusals(t *testing.T) {
-	setup(t)
+	registry := setup(t)
 	chdir(t)
 	want := fullCard(t)
 	mustRun(t, "task", "new", "agent", "--project", "p", "--content", "x")
@@ -139,9 +140,11 @@ func TestTaskCard_Refusals(t *testing.T) {
 		t.Error("a refused new created the task")
 	}
 
-	// A deleted parent stays named on its child; re-creating it below that
-	// child would close a cycle.
-	mustRun(t, "task", "delete", "site", "--project", "p", "--force")
+	// A parent deleted by an older agmd stays named on its child; re-creating
+	// it below that child would close a cycle.
+	if err := os.Remove(filepath.Join(registry, "task", "p", "site.md")); err != nil {
+		t.Fatal(err)
+	}
 	mustRun(t, "task", "update", "colours", "--project", "p", "--order", "4")
 	refused(t, 6, "task", "new", "site", "--project", "p", "--content", "x", "--parent", "agent")
 }
@@ -281,6 +284,8 @@ func TestTaskConcurrency_OppositeParentsNeverFormACycle(t *testing.T) {
 		if won != 1 {
 			t.Fatalf("round %d: %d of 2 opposite parents were accepted, want 1", round, won)
 		}
+		mustRun(t, "task", "update", "a", "--project", "p", "--parent", "")
+		mustRun(t, "task", "update", "b", "--project", "p", "--parent", "")
 		mustRun(t, "task", "delete", "a", "--project", "p", "--force")
 		mustRun(t, "task", "delete", "b", "--project", "p", "--force")
 	}

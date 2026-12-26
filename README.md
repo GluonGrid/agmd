@@ -120,13 +120,13 @@ agmd task update ui-polish --set run.model=opus --unset run.effort
 | Field | Flag | Clear | Meaning |
 |---|---|---|---|
 | `card` | `--card` | `--card=false` | your own card; refused on a task that is not for the human |
-| `parent` | `--parent <task>` | `--parent ""` | the task one level up, in the same project; cycles are refused |
+| `parent` | `--parent <task>` | `--parent ""` | the task one level up, in the same project; a cycle and a fourth level are refused (`conflict`) |
 | `due` | `--due YYYY-MM-DD` | `--due ""` | the day it is for |
 | `labels` | `--labels a,b` | `--labels ""` | tags; the flag replaces the whole list |
 | `order` | `--order <n>` | `--order ""` | its place among its siblings (whole number) |
 | `day_order` | `--day-order <n>` | `--day-order ""` | its place in the list of its day (whole number) |
 
-All but `card` may be set on any task: an agent task filed for a card carries it as `parent`. `task show` prints the fields that are set, `show --json` and `list --json` carry them under the names above (left out when unset; an order of 0 is kept). `task list --card` shows only cards, `--no-card` hides them. Deleting a parent leaves its name on its children, as with dependencies.
+All but `card` may be set on any task: an agent task filed for a card carries it as `parent`. `task show` prints the fields that are set, `show --json` and `list --json` carry them under the names above (left out when unset; an order of 0 is kept). `task list --card` shows only cards, `--no-card` hides them. A task that has children cannot be deleted (`conflict`): delete them or clear their parent first. `task clean` keeps such a task and names it (`"kept"` in JSON).
 
 **Update every agmd binary before you use these fields:** an older one does not know them and erases them the next time it writes the task. `human` stays, so agents still never get the task.
 
@@ -151,7 +151,7 @@ agmd task status merge-pr completed --hold 2m
 agmd task reopen merge-pr --author app    # within 2 minutes: nobody has started deploy
 ```
 
-Tasks are auto-sorted by priority then status. The `--tree` view groups tasks by feature and shows dependency chains. Dependencies are validated when they are added: the dependency must exist, and `task dep add` refuses a link that would make a task depend on itself, directly or through other tasks (`conflict`).
+Tasks are auto-sorted by priority then status. The `--tree` view groups tasks by feature and shows dependency chains. Dependencies are validated when they are added: the dependency must exist, and `task dep add` refuses a link that would make a task depend on itself, directly or through other tasks (`conflict`). A dependency whose task was deleted no longer blocks; it stays listed (`"missing": true` in JSON) until `task dep remove` takes it off.
 
 ## Projects
 

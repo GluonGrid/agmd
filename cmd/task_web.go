@@ -335,7 +335,7 @@ func (h *taskWebHandler) handlePatch(w http.ResponseWriter, r *http.Request) {
 		task.Content = strings.TrimSpace(*body.Content)
 	}
 	if body.DependsOn != nil {
-		deps, err := resolveDependencyNames(h.reg, project, task.Name, *body.DependsOn)
+		deps, err := resolveDependencyNames(h.reg, project, task.Name, *body.DependsOn, task.DependsOn)
 		if err != nil {
 			status, code := webErrorStatus(err)
 			writeWebError(w, status, code, err.Error())

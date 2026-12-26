@@ -95,21 +95,17 @@ func moveTask(reg *registry.Registry, fromProject, toProject string, task *Task,
 	if err != nil {
 		return fmt.Errorf("failed to load tasks: %w", err)
 	}
-	var dependents, children []string
+	var dependents []string
 	for _, t := range sourceTasks {
 		if t.Name != task.Name && dependsOnTask(t, task) {
 			dependents = append(dependents, t.Name)
-		}
-		if t.Name != task.Name && isChildOf(t, task) {
-			children = append(children, t.Name)
 		}
 	}
 	if len(dependents) > 0 {
 		sort.Strings(dependents)
 		return newTaskError("conflict", "cannot move '%s': %s depend on it and would then wait on another project; remove those dependencies first", task.Name, strings.Join(dependents, ", "))
 	}
-	if len(children) > 0 {
-		sort.Strings(children)
+	if children := childNames(task, sourceTasks); len(children) > 0 {
 		return newTaskError("conflict", "cannot move '%s': it is the parent of %s, which would stay in this project; clear their parent first", task.Name, strings.Join(children, ", "))
 	}
 
