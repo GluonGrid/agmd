@@ -63,6 +63,13 @@ func encodeTask(task *Task) ([]byte, error) {
 
 		Run map[string]string `yaml:"run,omitempty"`
 
+		Card     bool     `yaml:"card,omitempty"`
+		Parent   string   `yaml:"parent,omitempty"`
+		Due      string   `yaml:"due,omitempty"`
+		Labels   []string `yaml:"labels,omitempty"`
+		Order    *int     `yaml:"order,omitempty"`
+		DayOrder *int     `yaml:"day_order,omitempty"`
+
 		ReplacedBy string   `yaml:"replaced_by,omitempty"`
 		Replaces   []string `yaml:"replaces,omitempty"`
 
@@ -82,6 +89,13 @@ func encodeTask(task *Task) ([]byte, error) {
 		Check:     task.Check,
 
 		Run: task.Run,
+
+		Card:     task.Card,
+		Parent:   task.Parent,
+		Due:      task.Due,
+		Labels:   task.Labels,
+		Order:    task.Order,
+		DayOrder: task.DayOrder,
 
 		ReplacedBy: task.ReplacedBy,
 		Replaces:   task.Replaces,
@@ -117,6 +131,8 @@ type newTaskSpec struct {
 	// Run holds run fields (key without the "run." prefix, already
 	// validated by parseRunFieldFlags); empty values are dropped.
 	Run map[string]string
+	// Card holds the card fields, validated by readCardFlags.
+	Card cardFieldChanges
 }
 
 // createTask validates spec and writes a new pending task. It fails with
@@ -143,6 +159,13 @@ func createTask(reg *registry.Registry, projectName string, spec newTaskSpec) (*
 	dependsOn, err := resolveDependencyNames(reg, projectName, spec.Name, spec.DependsOn)
 	if err != nil {
 		return nil, err
+	}
+	if spec.Card.Parent != nil {
+		parent, err := resolveTaskParent(reg, projectName, spec.Name, *spec.Card.Parent)
+		if err != nil {
+			return nil, err
+		}
+		spec.Card.Parent = &parent
 	}
 	subject := strings.TrimSpace(spec.Subject)
 	if subject == "" {
@@ -172,6 +195,9 @@ func createTask(reg *registry.Registry, projectName string, spec newTaskSpec) (*
 		ProjectName: projectName,
 	}
 	applyRunFields(task, runFieldChanges{Set: spec.Run})
+	if _, err := applyCardFields(task, spec.Card); err != nil {
+		return nil, err
+	}
 	data, err := encodeTask(task)
 	if err != nil {
 		return nil, err

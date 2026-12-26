@@ -75,6 +75,9 @@ task. A replaced task is closed with `replaceTask` (`cmd/task_replace.go`),
 which completes it, sets `replaced_by`/`replaces` and moves its dependents
 in one locked step; never leave a replaced task open.
 
+A card (`card: true`, the user's own) is always human: `applyCardFields` refuses
+one that is not, and `loadTask` reads a card without `human` as human.
+
 ## Dependencies and Completion
 
 - "Is this dependency done?" has one answer: `dependencySatisfied(dep, now)`
@@ -103,6 +106,9 @@ in one locked step; never leave a replaced task open.
   compatibility alias `task edit`
 - `cmd/task_dep.go` — `task dep add|remove` (cycle refusal) and the aliases
   `task blocked-by`/`task unblock`
+- `cmd/task_card.go` — card fields (`card`, `parent`, `due`, `labels`,
+  `order`, `day_order`): flags, checks, parent cycles. A new task field goes
+  into `Task`, `encodeTask`, `taskJSONItem` and `taskSnapshot`
 - `cmd/task_replace.go` — `task replace` (close as replaced, move dependents)
 - `cmd/task_check*.go` — `task check` (run checks of open human tasks)
 - `cmd/task_lint.go` — `task lint` (unflagged `human-` tasks, replaced-but-open)

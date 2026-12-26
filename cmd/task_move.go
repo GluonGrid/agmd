@@ -35,7 +35,8 @@ Refused with:
                           refusal names existing projects with a similar name)
   conflict (6)            the task has dependencies or dependents (they would
                           cross projects: remove them with 'task dep remove'
-                          first), the target already has a task with that name
+                          first), a parent or children (clear them with
+                          'task update --parent ""' first), the target already has a task with that name
                           or id, or another workflow holds a claim on it
                           (pass its --workflow-id to move your own claim along)
 
@@ -87,19 +88,29 @@ func moveTask(reg *registry.Registry, fromProject, toProject string, task *Task,
 	if len(task.DependsOn) > 0 {
 		return newTaskError("conflict", "cannot move '%s': it depends on %s, which would then be in another project; remove the dependencies first", task.Name, strings.Join(task.DependsOn, ", "))
 	}
+	if task.Parent != "" {
+		return newTaskError("conflict", "cannot move '%s': its parent '%s' would then be in another project; clear it first (update %s --parent \"\")", task.Name, task.Parent, task.Name)
+	}
 	sourceTasks, err := loadProjectTasks(reg, fromProject)
 	if err != nil {
 		return fmt.Errorf("failed to load tasks: %w", err)
 	}
-	var dependents []string
+	var dependents, children []string
 	for _, t := range sourceTasks {
 		if t.Name != task.Name && dependsOnTask(t, task) {
 			dependents = append(dependents, t.Name)
+		}
+		if t.Name != task.Name && isChildOf(t, task) {
+			children = append(children, t.Name)
 		}
 	}
 	if len(dependents) > 0 {
 		sort.Strings(dependents)
 		return newTaskError("conflict", "cannot move '%s': %s depend on it and would then wait on another project; remove those dependencies first", task.Name, strings.Join(dependents, ", "))
+	}
+	if len(children) > 0 {
+		sort.Strings(children)
+		return newTaskError("conflict", "cannot move '%s': it is the parent of %s, which would stay in this project; clear their parent first", task.Name, strings.Join(children, ", "))
 	}
 
 	targetPath := getTaskPath(reg, toProject, task.Name)

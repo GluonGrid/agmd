@@ -47,6 +47,7 @@ agmd task list --status ready             # Filter by computed status
 agmd task list --tree                     # Show dependency tree
 agmd task list --all                      # Include completed tasks
 agmd task list --human                    # Only tasks for the human (--no-human hides them)
+agmd task list --card                     # Only your own cards (--no-card hides them)
 agmd task list --sort age                 # Oldest-created first (default: --sort priority)
 
 # Manage status and dependencies
@@ -114,7 +115,28 @@ agmd task new ui-polish --set run.profile=frontend --set run.effort=high
 agmd task update ui-polish --set run.model=opus --unset run.effort
 ```
 
-**Moving a task.** `agmd task move <task> --to-project <project>` moves a task that was filed in the wrong project. It keeps its name, id, text, fields (human flag, check, priority…), comments and `created_at`/`completed_at`; `updated_at` records the move and the task gets the comment `Moved from project '<from>'.` (`--author`, else `$AGMD_AUTHOR`, else `user`). The move holds the locks of both projects (taken in name order, so opposite moves cannot deadlock). It fails with `conflict` when the task has dependencies or dependents (they would cross projects; remove them with `task dep remove` first), when the target already has a task of that name or id, or while another workflow holds a claim on it; pass `--workflow-id` to move your own claim along. The target project must exist: a mistyped name is refused with `invalid_input` naming similar existing projects; pass `--create` to create it. `--json` prints `{"ok":true,"action":"move","project":"<to>","from_project":"<from>",...}`. `task replace --by` still only accepts a task of the same project: move the replacement first if needed.
+**Cards.** Your own cards (the app's My board) are human tasks with a mark, so agents are never handed one. Six optional fields, set with flags on `task new` and `task update`:
+
+| Field | Flag | Clear | Meaning |
+|---|---|---|---|
+| `card` | `--card` | `--card=false` | your own card; refused on a task that is not for the human |
+| `parent` | `--parent <task>` | `--parent ""` | the task one level up, in the same project; cycles are refused |
+| `due` | `--due YYYY-MM-DD` | `--due ""` | the day it is for |
+| `labels` | `--labels a,b` | `--labels ""` | tags; the flag replaces the whole list |
+| `order` | `--order <n>` | `--order ""` | its place among its siblings (whole number) |
+| `day_order` | `--day-order <n>` | `--day-order ""` | its place in the list of its day (whole number) |
+
+All but `card` may be set on any task: an agent task filed for a card carries it as `parent`. `task show` prints the fields that are set, `show --json` and `list --json` carry them under the names above (left out when unset; an order of 0 is kept). `task list --card` shows only cards, `--no-card` hides them. Deleting a parent leaves its name on its children, as with dependencies.
+
+**Update every agmd binary before you use these fields:** an older one does not know them and erases them the next time it writes the task. `human` stays, so agents still never get the task.
+
+```bash
+agmd task new website --human --card --content "New website"
+agmd task new pick-colours --human --card --parent website --due 2027-01-15 --labels design --content "Pick colours"
+agmd task update pick-colours --due 2027-01-16 --day-order 1
+```
+
+**Moving a task.** `agmd task move <task> --to-project <project>` moves a task that was filed in the wrong project. It keeps its name, id, text, fields (human flag, check, priority…), comments and `created_at`/`completed_at`; `updated_at` records the move and the task gets the comment `Moved from project '<from>'.` (`--author`, else `$AGMD_AUTHOR`, else `user`). The move holds the locks of both projects (taken in name order, so opposite moves cannot deadlock). It fails with `conflict` when the task has dependencies or dependents (they would cross projects; remove them with `task dep remove` first) or a parent or children (clear them with `task update <task> --parent ""` first), when the target already has a task of that name or id, or while another workflow holds a claim on it; pass `--workflow-id` to move your own claim along. The target project must exist: a mistyped name is refused with `invalid_input` naming similar existing projects; pass `--create` to create it. `--json` prints `{"ok":true,"action":"move","project":"<to>","from_project":"<from>",...}`. `task replace --by` still only accepts a task of the same project: move the replacement first if needed.
 
 **Lint.** `agmd task lint [--project p] [--all]` lists tasks named `human-…` that are not flagged human (they are hidden from `list --human`; fix with `task update <task> --human`) and open tasks with a comment stating they were `replaced by <task>` or `superseded by <task>` (fix with `task replace`). `<task>` must be a task of the project, a `<project>/<task>` reference or a hyphenated name, and a plan or negation (“should be replaced by…”, “not replaced by…”) does not count. Only open tasks are listed; `--all` also checks completed ones. One line per finding, `<project>/<task> <kind>: <detail>`; `--json` for programs. The exit status is 0 either way.
 
