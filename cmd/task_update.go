@@ -24,7 +24,7 @@ var taskUpdateContentFile string
 
 var taskUpdateCmd = &cobra.Command{
 	Use:   "update <task-id-or-name>",
-	Short: "Change a task's text, subject, priority, type, feature, human flag or check",
+	Short: "Change a task's text, subject, priority, type, feature, human flag, check or card fields",
 	Long: `Change a task's text and fields in one locked step.
 
 The task keeps its id, dependencies, comments, claim and created_at;
@@ -37,6 +37,9 @@ stdin), or from stdin when it is piped and no other change is given.
 back to agents), --check sets a human task's check (--check "" clears it).
 --set run.<key>=<value> sets a free run field (profile, model, effort, ...;
 repeatable, an empty value clears it) and --unset run.<key> clears one.
+--card marks the user's own card (human tasks only, --card=false clears it).
+--parent <task> (same project, cycles refused), --due YYYY-MM-DD, --labels a,b
+(replaces the list), --order N and --day-order N: an empty value clears each.
 
 A completed task is refused with "invalid_transition" (status 5) unless
 --force is given.
@@ -49,6 +52,7 @@ Examples:
   agmd task update setup-db --feature ""      # Clear the feature
   agmd task update merge-pr --human --check "gh pr view 12 --json state -q .state | grep -qx MERGED"
   agmd task update setup-db --set run.profile=frontend --unset run.model
+  agmd task update pick-colours --due 2027-01-15 --day-order 2 --parent ""
   agmd task update setup-db --content "Fix the typo" --force   # Completed task`,
 	Args:              cobra.ExactArgs(1),
 	ValidArgsFunction: completeTaskName,
@@ -91,6 +95,7 @@ func init() {
 		c.Flags().BoolVarP(&taskForce, "force", "f", false, "Allow changing a completed task")
 		c.Flags().StringArrayVar(&taskSetFields, "set", nil, "Set a run field, run.<key>=<value> (repeatable; an empty value clears it)")
 		c.Flags().StringArrayVar(&taskUnsetFields, "unset", nil, "Clear a run field, run.<key> (repeatable)")
+		addCardFlags(c)
 		c.RegisterFlagCompletionFunc("priority", completePriorityFlag)
 		c.RegisterFlagCompletionFunc("type", completeTypeFlag)
 	}
@@ -106,11 +111,12 @@ type taskUpdate struct {
 	Human    *bool
 	Check    *string
 	Run      runFieldChanges
+	Card     cardFieldChanges
 }
 
 func (u taskUpdate) empty() bool {
 	return u.Subject == nil && u.Content == nil && u.Priority == nil && u.Type == nil &&
-		u.Feature == nil && u.Human == nil && u.Check == nil && u.Run.empty()
+		u.Feature == nil && u.Human == nil && u.Check == nil && u.Run.empty() && u.Card.empty()
 }
 
 // readTaskUpdate collects the changes from the flags (and, for update,
@@ -156,6 +162,9 @@ func readTaskUpdate(cmd *cobra.Command, action string) (taskUpdate, error) {
 		return u, err
 	}
 	u.Run = run
+	if u.Card, err = readCardFlags(cmd); err != nil {
+		return u, err
+	}
 
 	contentSet := flags.Changed("content")
 	fileSet := flags.Changed("content-file")
@@ -184,7 +193,7 @@ func readTaskUpdate(cmd *cobra.Command, action string) (taskUpdate, error) {
 	}
 
 	if u.empty() {
-		return u, newTaskError("invalid_input", "specify at least one of --content, --content-file, --subject, --priority, --type, --feature, --human, --check, --set or --unset")
+		return u, newTaskError("invalid_input", "specify at least one of --content, --content-file, --subject, --priority, --type, --feature, --human, --check, --set, --unset, --card, --parent, --due, --labels, --order or --day-order")
 	}
 	return u, nil
 }
@@ -206,7 +215,7 @@ func readContentFile(path string) (string, error) {
 }
 
 // applyTaskUpdate applies u to task and returns a description of each
-// change. It refuses a check on a task that is not for the human.
+// change. It refuses a check or a card mark on a task that is not for the human.
 func applyTaskUpdate(task *Task, u taskUpdate) ([]string, error) {
 	var changes []string
 	if u.Subject != nil {
@@ -253,7 +262,11 @@ func applyTaskUpdate(task *Task, u taskUpdate) ([]string, error) {
 	if task.Check != "" && !task.Human {
 		return nil, newTaskError("invalid_input", "task '%s' has a check but is not for the human: a check only applies to human tasks (add --human or clear it with --check \"\")", task.Name)
 	}
-	return changes, nil
+	cardChanges, err := applyCardFields(task, u.Card)
+	if err != nil {
+		return nil, err
+	}
+	return append(changes, cardChanges...), nil
 }
 
 // runTaskUpdate implements `task update` and its alias `task edit`.
@@ -284,6 +297,13 @@ func runTaskUpdate(cmd *cobra.Command, args []string, action string) error {
 	}
 	if action == "update" && task.Status == "completed" && !taskForce {
 		return newTaskError("invalid_transition", "task '%s' is completed; pass --force to change it anyway", task.Name)
+	}
+	if u.Card.Parent != nil {
+		parent, err := resolveTaskParent(reg, projectName, task.Name, *u.Card.Parent)
+		if err != nil {
+			return err
+		}
+		u.Card.Parent = &parent
 	}
 	change := beginTaskChange(reg, projectName, task, logActor(""))
 	changes, err := applyTaskUpdate(task, u)

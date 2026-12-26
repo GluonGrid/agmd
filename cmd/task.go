@@ -37,6 +37,15 @@ type Task struct {
 	// Run holds free string settings for starting a worker on the task
 	// (profile, model, effort, ...); see task_run_fields.go.
 	Run map[string]string `yaml:"run,omitempty"`
+	// Card marks the user's own card (always a human task). Parent is the
+	// task one level up in the same project, Due the day it is for, Order and
+	// DayOrder its place among its siblings and in its day; see task_card.go.
+	Card     bool     `yaml:"card,omitempty"`
+	Parent   string   `yaml:"parent,omitempty"`
+	Due      string   `yaml:"due,omitempty"`
+	Labels   []string `yaml:"labels,omitempty"`
+	Order    *int     `yaml:"order,omitempty"`
+	DayOrder *int     `yaml:"day_order,omitempty"`
 	// ReplacedBy names the task that replaced this one; Replaces lists the
 	// tasks this one replaced (see task_replace.go).
 	ReplacedBy string   `yaml:"replaced_by,omitempty"`
@@ -189,6 +198,7 @@ Commands:
   lifecycle     next --claim, heartbeat, comment, status, unassign,
                 reopen, replace, move, delete, clean
   human tasks   new <t> --human [--check CMD], list --human, check
+  cards         new <t> --human --card [--parent T --due DATE], list --card
   checks        check (human-task checks), lint [--all] (forgotten or
                 mislabelled; open tasks only unless --all)
   other         assign, emoji, web
@@ -248,6 +258,7 @@ Filters:
   --status      Filter by computed status (ready, blocked, in_progress, completed)
   --priority    Filter by priority (0-4 or P0-P4)
   --type        Filter by type (bug, feature, task, chore)
+  --card        Only the user's own cards (--no-card hides them)
 
 Examples:
   agmd task list                            # List active tasks
@@ -261,6 +272,7 @@ Examples:
   agmd task list --tree                     # Show dependency tree
   agmd task list --json --tree              # JSON with dependency edges
   agmd task list --sort age                 # Oldest tasks first
+  agmd task list --card --json              # The user's own cards, as JSON
   agmd task list --project myproj           # List tasks for specific project`,
 	RunE: runTaskList,
 }
@@ -277,6 +289,10 @@ Dependencies are added with 'agmd task dep add'. --blocked-by (or its
 synonym --depends-on) is a compatibility shorthand that sets them at creation,
 in the same step: use it when the task must never be ready without them.
 
+--card marks the user's own card on My board; it needs --human. --parent
+<task> (same project, cycles refused), --due YYYY-MM-DD, --labels a,b,
+--order N and --day-order N may be set on any task.
+
 Examples:
   agmd task new setup-db --content "Set up database"
   agmd task new fix-auth -t bug -p 0 --content "Critical auth bug"
@@ -285,6 +301,7 @@ Examples:
   agmd task new deploy --blocked-by merge-pr --content "Deploy"   # blocked from the start
   agmd task new setup-db --feature auth --content "Set up auth DB"
   agmd task new merge-pr --human --check "gh pr view 12 --json state -q .state | grep -qx MERGED"
+  agmd task new pick-colours --human --card --parent website --due 2027-01-15 --labels design
   echo "Task description" | agmd task new setup-db`,
 	Args: cobra.ExactArgs(1),
 	RunE: runTaskNew,
@@ -425,6 +442,8 @@ func init() {
 	taskListCmd.Flags().StringVarP(&taskFilterType, "type", "t", "", "Filter by type (bug, feature, task, chore)")
 	taskListCmd.Flags().BoolVar(&taskHuman, "human", false, "Only show tasks for the human")
 	taskListCmd.Flags().BoolVar(&taskNoHuman, "no-human", false, "Hide tasks for the human")
+	taskListCmd.Flags().BoolVar(&taskCard, "card", false, "Only show the user's own cards")
+	taskListCmd.Flags().BoolVar(&taskNoCard, "no-card", false, "Hide the user's own cards")
 	taskListCmd.Flags().StringVar(&taskSort, "sort", "priority", "Sort order: priority (P0 first, then status) or age (oldest created first)")
 	taskListCmd.RegisterFlagCompletionFunc("priority", completePriorityFlag)
 	taskListCmd.RegisterFlagCompletionFunc("type", completeTypeFlag)
@@ -441,6 +460,7 @@ func init() {
 	taskNewCmd.Flags().BoolVar(&taskHuman, "human", false, "A step only the human can do; agents never claim it")
 	taskNewCmd.Flags().StringVar(&taskCheck, "check", "", "With --human: shell command whose exit 0 means the step is done (see 'task check')")
 	taskNewCmd.Flags().StringArrayVar(&taskSetFields, "set", nil, "Set a run field, run.<key>=<value> (repeatable)")
+	addCardFlags(taskNewCmd)
 	taskNewCmd.RegisterFlagCompletionFunc("priority", completePriorityFlag)
 	taskNewCmd.RegisterFlagCompletionFunc("type", completeTypeFlag)
 
@@ -572,6 +592,12 @@ type taskJSONItem struct {
 	Human               bool                `json:"human,omitempty"`
 	Check               string              `json:"check,omitempty"`
 	Run                 map[string]string   `json:"run,omitempty"`
+	Card                bool                `json:"card,omitempty"`
+	Parent              string              `json:"parent,omitempty"`
+	Due                 string              `json:"due,omitempty"`
+	Labels              []string            `json:"labels,omitempty"`
+	Order               *int                `json:"order,omitempty"`
+	DayOrder            *int                `json:"day_order,omitempty"`
 	ReplacedBy          string              `json:"replaced_by,omitempty"`
 	Replaces            []string            `json:"replaces,omitempty"`
 	DependsOn           []string            `json:"depends_on"`
@@ -631,6 +657,12 @@ func taskToJSONItem(task *Task, taskMap map[string]*Task, assignments map[string
 		Human:          task.Human,
 		Check:          task.Check,
 		Run:            task.Run,
+		Card:           task.Card,
+		Parent:         task.Parent,
+		Due:            task.Due,
+		Labels:         task.Labels,
+		Order:          task.Order,
+		DayOrder:       task.DayOrder,
 		ReplacedBy:     task.ReplacedBy,
 		Replaces:       task.Replaces,
 		DependsOn:      task.DependsOn,
@@ -853,6 +885,9 @@ func loadTask(filePath string) (*Task, error) {
 	}
 	if task.DependsOn == nil {
 		task.DependsOn = []string{}
+	}
+	if task.Card {
+		task.Human = true // also in a file edited by hand: agents never get a card
 	}
 
 	task.Content = strings.TrimSpace(string(body))
@@ -1486,6 +1521,9 @@ func runTaskList(cmd *cobra.Command, args []string) error {
 	if taskHuman && taskNoHuman {
 		return newTaskError("invalid_input", "cannot use --human with --no-human")
 	}
+	if taskCard && taskNoCard {
+		return newTaskError("invalid_input", "cannot use --card with --no-card")
+	}
 
 	// Filter by feature if specified
 	if taskFeature != "" {
@@ -1493,6 +1531,9 @@ func runTaskList(cmd *cobra.Command, args []string) error {
 	}
 	if taskHuman || taskNoHuman {
 		tasks = filterTasksByHuman(tasks, taskHuman)
+	}
+	if taskCard || taskNoCard {
+		tasks = filterTasksByCard(tasks, taskCard)
 	}
 
 	if len(tasks) == 0 {
@@ -1714,6 +1755,10 @@ func runTaskNew(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	cardFields, err := readCardFlags(cmd)
+	if err != nil {
+		return err
+	}
 
 	// Determine content source
 	content := taskContent
@@ -1738,6 +1783,7 @@ func runTaskNew(cmd *cobra.Command, args []string) error {
 		Human:     taskHuman,
 		Check:     taskCheck,
 		Run:       runFields.Set,
+		Card:      cardFields,
 		DependsOn: strings.Split(taskBlockedBy+","+taskDependsOn, ","),
 	})
 	if err == nil {
@@ -1868,6 +1914,7 @@ func runTaskShow(cmd *cobra.Command, args []string) error {
 	if len(task.Run) > 0 {
 		fmt.Printf("%s %s\n", dim("run:"), formatRunFields(task.Run))
 	}
+	printCardFields(task, dim)
 	if task.ReplacedBy != "" {
 		fmt.Printf("%s %s\n", dim("replaced by:"), task.ReplacedBy)
 	}
