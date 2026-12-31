@@ -81,8 +81,10 @@ one that is not, and `loadTask` reads a card without `human` as human.
 ## Dependencies and Completion
 
 - "Is this dependency done?" has one answer: `dependencySatisfied(dep, now)`
-  (`cmd/task_reopen.go`). It is false for a missing task, an unfinished one,
-  and a completion still inside its `--hold` window (`completion_counts_at`).
+  (`cmd/task_reopen.go`). It is false for an unfinished task and for a
+  completion still inside its `--hold` window (`completion_counts_at`).
+  A stored reference is judged by `dependencyBlocks`: a deleted task does not
+  block, an unreadable file does.
   Every reader that decides whether dependents are released (computed status,
   `next`/`--claim`, list filters, show, the web board) must go through it,
   via `computeTaskStatus`/`getPendingDependencies` or directly; never compare
@@ -107,7 +109,8 @@ one that is not, and `loadTask` reads a card without `human` as human.
 - `cmd/task_dep.go` — `task dep add|remove` (cycle refusal) and the aliases
   `task blocked-by`/`task unblock`
 - `cmd/task_card.go` — card fields (`card`, `parent`, `due`, `labels`,
-  `order`, `day_order`): flags, checks, parent cycles. A new task field goes
+  `order`, `day_order`): flags, checks, parent cycles, at most three levels
+  (`maxTaskLevels`); `deleteTask` refuses a parent. A new task field goes
   into `Task`, `encodeTask`, `taskJSONItem` and `taskSnapshot`
 - `cmd/task_replace.go` — `task replace` (close as replaced, move dependents)
 - `cmd/task_check*.go` — `task check` (run checks of open human tasks)

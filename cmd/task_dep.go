@@ -18,7 +18,8 @@ var taskDepCmd = &cobra.Command{
 	Short: "Add or remove task dependencies",
 	Long: `Add or remove a dependency between two tasks of the same project.
 
-A task with an unfinished dependency is blocked and never handed out.
+A task with an unfinished dependency is blocked and never handed out. A
+dependency that was deleted no longer blocks.
 
 Examples:
   agmd task dep add create-api setup-db       # create-api waits for setup-db
@@ -49,7 +50,8 @@ var taskDepRemoveCmd = &cobra.Command{
 	Short:   "Remove a dependency from a task",
 	Long: `Remove the dependency of <task> on <dependency>.
 
-Fails with "not_found" (status 3) if there is no such link.
+Works too when the dependency was deleted. Fails with "not_found" (status 3)
+if there is no such link.
 
 Examples:
   agmd task dep remove create-api setup-db    # Remove setup-db dependency from create-api`,
@@ -101,8 +103,10 @@ func init() {
 }
 
 // withDependencyPair resolves a task and a dependency of the same project,
-// then calls change under the project lock and saves the task.
-func withDependencyPair(args []string, change func(task, dep *Task, reg *registry.Registry, projectName string) error) (string, *Task, *Task, error) {
+// then calls change under the project lock and saves the task. A dependency
+// that cannot be loaded is refused unless the task names it and mayBeGone is
+// set; dep then has only that name.
+func withDependencyPair(args []string, mayBeGone bool, change func(task, dep *Task, reg *registry.Registry, projectName string) error) (string, *Task, *Task, error) {
 	reg, err := registry.New()
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("failed to load registry: %w", err)
@@ -127,7 +131,9 @@ func withDependencyPair(args []string, change func(task, dep *Task, reg *registr
 		return "", nil, nil, err
 	}
 	dep, err := resolveTaskRef(reg, projectName, dependencyRef)
-	if err != nil {
+	if err != nil && mayBeGone && containsString(task.DependsOn, dependencyRef) {
+		dep = &Task{Name: dependencyRef}
+	} else if err != nil {
 		return "", nil, nil, newTaskError("not_found", "dependency task '%s' not found in project '%s'", args[1], projectName)
 	}
 	record := beginTaskChange(reg, projectName, task, logActor(""))
@@ -142,7 +148,7 @@ func withDependencyPair(args []string, change func(task, dep *Task, reg *registr
 }
 
 func runTaskDepAdd(args []string, action string) error {
-	projectName, task, dep, err := withDependencyPair(args, func(task, dep *Task, reg *registry.Registry, projectName string) error {
+	projectName, task, dep, err := withDependencyPair(args, false, func(task, dep *Task, reg *registry.Registry, projectName string) error {
 		if dep.Name == task.Name {
 			return newTaskError("invalid_input", "task '%s' cannot depend on itself", task.Name)
 		}
@@ -175,13 +181,13 @@ func runTaskDepAdd(args []string, action string) error {
 }
 
 func runTaskDepRemove(args []string, action string) error {
-	projectName, task, dep, err := withDependencyPair(args, func(task, dep *Task, reg *registry.Registry, projectName string) error {
-		if !containsString(task.DependsOn, dep.Name) {
+	projectName, task, dep, err := withDependencyPair(args, true, func(task, dep *Task, reg *registry.Registry, projectName string) error {
+		if !dependsOnTask(task, dep) {
 			return newTaskError("not_found", "task '%s' does not depend on '%s'", task.Name, dep.Name)
 		}
 		remaining := []string{}
 		for _, name := range task.DependsOn {
-			if name != dep.Name {
+			if name != dep.Name && (dep.ID == "" || name != dep.ID) {
 				remaining = append(remaining, name)
 			}
 		}

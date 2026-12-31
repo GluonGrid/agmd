@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"agmd/pkg/registry"
@@ -156,7 +157,7 @@ func createTask(reg *registry.Registry, projectName string, spec newTaskSpec) (*
 	if strings.TrimSpace(spec.Check) != "" && !spec.Human {
 		return nil, newTaskError("invalid_input", "--check only applies to human tasks (add --human)")
 	}
-	dependsOn, err := resolveDependencyNames(reg, projectName, spec.Name, spec.DependsOn)
+	dependsOn, err := resolveDependencyNames(reg, projectName, spec.Name, spec.DependsOn, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +213,9 @@ func createTask(reg *registry.Registry, projectName string, spec newTaskSpec) (*
 }
 
 // resolveDependencyNames maps dependency refs to task names, de-duplicated.
-func resolveDependencyNames(reg *registry.Registry, projectName, taskName string, refs []string) ([]string, error) {
+// A ref in current, the task's stored dependencies, stays as it is when its
+// task is gone; any other unknown ref is refused.
+func resolveDependencyNames(reg *registry.Registry, projectName, taskName string, refs, current []string) ([]string, error) {
 	names := []string{}
 	seen := map[string]bool{}
 	for _, ref := range refs {
@@ -221,7 +224,9 @@ func resolveDependencyNames(reg *registry.Registry, projectName, taskName string
 			continue
 		}
 		dep, err := resolveTaskRef(reg, projectName, ref)
-		if err != nil {
+		if err != nil && containsString(current, ref) {
+			dep = &Task{Name: ref}
+		} else if err != nil {
 			return nil, newTaskError("not_found", "dependency task '%s' not found in project '%s'", ref, projectName)
 		}
 		if dep.Name == taskName {
@@ -256,9 +261,63 @@ func uniqueTaskName(reg *registry.Registry, projectName, subject string) string 
 	}
 }
 
-// deleteTask removes a task with its claim and comments. The caller must hold
-// the project lock.
+// deleteTask removes a task with its claim and comments. A task with children
+// is refused: they would keep the name of a parent that is gone. The caller
+// must hold the project lock.
 func deleteTask(reg *registry.Registry, projectName string, task *Task) error {
+	tasks, err := loadProjectTasks(reg, projectName)
+	if err != nil {
+		return fmt.Errorf("failed to load tasks: %w", err)
+	}
+	if children := childNames(task, tasks); len(children) > 0 {
+		return newTaskError("conflict", "cannot delete '%s': it is the parent of %s; delete them or clear their parent first (update <task> --parent \"\")", task.Name, strings.Join(children, ", "))
+	}
+	return removeTask(reg, projectName, task)
+}
+
+// cleanTasks deletes those of the listed tasks that are still completed,
+// children before their parents, and returns how many. A task that still has
+// a child afterwards is kept and named. The caller must hold the project lock.
+func cleanTasks(reg *registry.Registry, projectName string, listed []*Task) (int, []string, error) {
+	// Read again: another agent may have changed a task since it was listed.
+	left, err := loadProjectTasks(reg, projectName)
+	if err != nil {
+		return 0, nil, fmt.Errorf("failed to load tasks: %w", err)
+	}
+	todo := map[string]bool{}
+	for _, t := range listed {
+		todo[t.Name] = true
+	}
+	deleted := 0
+	for progress := true; progress; {
+		progress = false
+		for _, t := range append([]*Task{}, left...) {
+			if !todo[t.Name] || t.Status != "completed" || len(childNames(t, left)) > 0 {
+				continue
+			}
+			delete(todo, t.Name)
+			change := beginTaskChange(reg, projectName, t, logActor(""))
+			if err := removeTask(reg, projectName, t); err != nil {
+				change.commitOnDisk("task.deleted", t.FilePath, err)
+				fmt.Printf("  Failed to delete %s: %v\n", t.Name, err)
+				continue
+			}
+			change.commit("task.deleted", nil, "clean", nil)
+			deleted++
+			progress = true
+			left = slices.DeleteFunc(left, func(other *Task) bool { return other == t })
+		}
+	}
+	var kept []string
+	for _, t := range left {
+		if todo[t.Name] && t.Status == "completed" {
+			kept = append(kept, t.Name)
+		}
+	}
+	return deleted, kept, nil
+}
+
+func removeTask(reg *registry.Registry, projectName string, task *Task) error {
 	if err := os.Remove(task.FilePath); err != nil {
 		if os.IsNotExist(err) {
 			return newTaskError("not_found", "task '%s' was already deleted from project '%s'", task.Name, projectName)

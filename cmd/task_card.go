@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,9 @@ import (
 // agent task filed for a card carries the card as its parent.
 
 const taskDueLayout = "2006-01-02"
+
+// maxTaskLevels is how deep the parent tree goes, by design of My board.
+const maxTaskLevels = 3
 
 var taskCard bool
 var taskNoCard bool
@@ -117,8 +121,8 @@ func parseNumberChange(flag, value string) (*numberChange, error) {
 }
 
 // resolveTaskParent checks a parent reference for the task taskName and
-// returns the parent's name. Another project, an unknown task and a cycle
-// are refused. The caller must hold the project lock.
+// returns the parent's name. Another project, an unknown task, a cycle and a
+// level below maxTaskLevels are refused. The caller must hold the project lock.
 func resolveTaskParent(reg *registry.Registry, projectName, taskName, ref string) (string, error) {
 	if ref == "" {
 		return "", nil
@@ -148,7 +152,28 @@ func resolveTaskParent(reg *registry.Registry, projectName, taskName, ref string
 			return "", newTaskError("conflict", "'%s' is already below '%s': this parent would create a cycle", parent.Name, taskName)
 		}
 	}
+	// seen now holds the parent and everything above it.
+	self := taskMap[taskName]
+	if self == nil {
+		self = &Task{Name: taskName, ID: computeTaskID(projectName, taskName)}
+	}
+	if levels := len(seen) + levelsFrom(self, tasks, map[string]bool{}); levels > maxTaskLevels {
+		return "", newTaskError("conflict", "'%s' below '%s' would make %d levels: tasks go at most %d levels deep", taskName, parent.Name, levels, maxTaskLevels)
+	}
 	return parent.Name, nil
+}
+
+// levelsFrom counts the levels of the tree that starts at task: 1 without
+// children.
+func levelsFrom(task *Task, tasks []*Task, seen map[string]bool) int {
+	seen[task.Name] = true
+	below := 0
+	for _, t := range tasks {
+		if !seen[t.Name] && isChildOf(t, task) {
+			below = max(below, levelsFrom(t, tasks, seen))
+		}
+	}
+	return below + 1
 }
 
 // applyCardFields applies c to task and describes each change. The parent
@@ -207,6 +232,18 @@ func formatNumber(n *int) string {
 // isChildOf reports whether t names parent as its parent, by name or id.
 func isChildOf(t, parent *Task) bool {
 	return t.Parent != "" && (t.Parent == parent.Name || t.Parent == parent.ID)
+}
+
+// childNames lists the tasks that name parent as their parent, sorted.
+func childNames(parent *Task, tasks []*Task) []string {
+	var names []string
+	for _, t := range tasks {
+		if t.Name != parent.Name && isChildOf(t, parent) {
+			names = append(names, t.Name)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 // filterTasksByCard keeps only cards (card=true) or only other tasks.

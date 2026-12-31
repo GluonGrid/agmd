@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -60,14 +61,25 @@ func init() {
 
 // dependencySatisfied answers "is this dependency done" for every reader:
 // computed status, next/claim, list filters, show and the web board. A
-// missing dependency is not done, and neither is a completion still inside
-// its --hold window.
+// completion still inside its --hold window is not done. Whether a stored
+// reference blocks, also when its task is gone, is dependencyBlocks.
 func dependencySatisfied(dep *Task, now time.Time) bool {
 	if dep == nil || dep.Status != "completed" {
 		return false
 	}
 	_, held := completionHeldUntil(dep, now)
 	return !held
+}
+
+// dependencyBlocks reports whether task still waits for the stored
+// dependency ref. A dependency whose task was deleted never blocks: nobody
+// could ever finish it. One whose file is there but cannot be read does.
+func dependencyBlocks(task *Task, ref string, taskMap map[string]*Task, now time.Time) bool {
+	if dep := findDependency(ref, taskMap); dep != nil {
+		return !dependencySatisfied(dep, now)
+	}
+	_, err := os.Lstat(filepath.Join(filepath.Dir(task.FilePath), ref+".md"))
+	return !os.IsNotExist(err)
 }
 
 // completionHeldUntil reports whether a completed task's hold is still

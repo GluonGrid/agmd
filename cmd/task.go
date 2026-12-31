@@ -328,6 +328,10 @@ var taskDeleteCmd = &cobra.Command{
 	Short:   "Delete a task",
 	Long: `Delete a task from the current project.
 
+A task that is the parent of others is refused with "conflict" (status 6):
+delete its children or clear their parent first (update <child> --parent "").
+Tasks that depended on the deleted task no longer wait for it.
+
 Examples:
   agmd task delete setup-db             # Delete with confirmation
   agmd task rm setup-db                 # Same (alias)
@@ -365,7 +369,8 @@ var taskCleanCmd = &cobra.Command{
 	Short: "Delete all completed tasks",
 	Long: `Delete all completed tasks for the current project.
 
-This permanently removes all tasks with status "completed".
+This permanently removes all tasks with status "completed", except a parent
+that still has a child which is not deleted; it is named as kept.
 Use --force to skip the confirmation prompt.
 
 Examples:
@@ -967,12 +972,8 @@ func computeTaskStatus(task *Task, allTasks map[string]*Task) ComputedStatus {
 		return StatusInProgress
 	}
 
-	// Blocked while any dependency is missing or not yet done.
-	now := taskNow()
-	for _, dep := range task.DependsOn {
-		if !dependencySatisfied(allTasks[dep], now) {
-			return StatusBlocked
-		}
+	if len(getPendingDependencies(task, allTasks)) > 0 {
+		return StatusBlocked
 	}
 
 	return StatusReady
@@ -1036,7 +1037,7 @@ func getPendingDependencies(task *Task, allTasks map[string]*Task) []string {
 	var pending []string
 	now := taskNow()
 	for _, dep := range task.DependsOn {
-		if !dependencySatisfied(allTasks[dep], now) {
+		if dependencyBlocks(task, dep, allTasks, now) {
 			pending = append(pending, dep)
 		}
 	}
@@ -2103,37 +2104,30 @@ func runTaskClean(cmd *cobra.Command, args []string) error {
 	}
 	defer unlock()
 
-	// Another agent may have reopened a task since we listed it.
-	deleted := 0
-	for _, t := range completedTasks {
-		current, loadErr := loadTask(t.FilePath)
-		if loadErr != nil || current.Status != "completed" {
-			continue
-		}
-		change := beginTaskChange(reg, projectName, current, logActor(""))
-		if err := deleteTask(reg, projectName, current); err != nil {
-			change.commitOnDisk("task.deleted", current.FilePath, err)
-			fmt.Printf("  Failed to delete %s: %v\n", t.Name, err)
-		} else {
-			change.commit("task.deleted", nil, "clean", nil)
-			deleted++
-		}
+	deleted, kept, err := cleanTasks(reg, projectName, completedTasks)
+	if err != nil {
+		return err
 	}
 
 	if taskJSON {
 		return printJSON(struct {
-			OK      bool   `json:"ok"`
-			Action  string `json:"action"`
-			Project string `json:"project"`
-			Deleted int    `json:"deleted"`
+			OK      bool     `json:"ok"`
+			Action  string   `json:"action"`
+			Project string   `json:"project"`
+			Deleted int      `json:"deleted"`
+			Kept    []string `json:"kept,omitempty"`
 		}{
 			OK:      true,
 			Action:  "clean",
 			Project: projectName,
 			Deleted: deleted,
+			Kept:    kept,
 		})
 	}
 
+	if len(kept) > 0 {
+		fmt.Printf("%s Kept %s: still the parent of other tasks\n", yellow("!"), strings.Join(kept, ", "))
+	}
 	fmt.Printf("%s Deleted %d completed task(s)\n", green("✓"), deleted)
 
 	return nil
