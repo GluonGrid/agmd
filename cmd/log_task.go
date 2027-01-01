@@ -152,6 +152,7 @@ func taskSnapshot(reg *registry.Registry, project string, task *Task) map[string
 		"card":                 task.Card,
 		"parent":               task.Parent,
 		"due":                  task.Due,
+		"day":                  task.Day,
 		"labels":               append([]string{}, task.Labels...),
 		"order":                task.Order,
 		"day_order":            task.DayOrder,

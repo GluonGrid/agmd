@@ -67,6 +67,7 @@ func encodeTask(task *Task) ([]byte, error) {
 		Card     bool     `yaml:"card,omitempty"`
 		Parent   string   `yaml:"parent,omitempty"`
 		Due      string   `yaml:"due,omitempty"`
+		Day      string   `yaml:"day,omitempty"`
 		Labels   []string `yaml:"labels,omitempty"`
 		Order    *int     `yaml:"order,omitempty"`
 		DayOrder *int     `yaml:"day_order,omitempty"`
@@ -94,6 +95,7 @@ func encodeTask(task *Task) ([]byte, error) {
 		Card:     task.Card,
 		Parent:   task.Parent,
 		Due:      task.Due,
+		Day:      task.Day,
 		Labels:   task.Labels,
 		Order:    task.Order,
 		DayOrder: task.DayOrder,
@@ -121,11 +123,12 @@ func encodeTask(task *Task) ([]byte, error) {
 
 type newTaskSpec struct {
 	Name      string
-	Subject   string // defaults to the name, title-cased
+	Subject   string // defaults to the text's first sentence, else the name
+	Actor     string // for the record of a goal it makes
 	Content   string
 	Priority  int
 	Type      string
-	Feature   string
+	Feature   string   // its goal; empty: its parent's, else Miscellaneous
 	Human     bool     // a step only the human can do
 	Check     string   // shell command; exit 0 means the human step is done
 	DependsOn []string // task names or ids in the same project
@@ -170,7 +173,10 @@ func createTask(reg *registry.Registry, projectName string, spec newTaskSpec) (*
 	}
 	subject := strings.TrimSpace(spec.Subject)
 	if subject == "" {
-		subject = strings.Title(strings.ReplaceAll(spec.Name, "-", " "))
+		subject = titleFromText(spec.Content)
+	}
+	if subject == "" {
+		subject = slugTitle(spec.Name)
 	}
 
 	taskDir := getTaskDir(reg, projectName)
@@ -198,6 +204,17 @@ func createTask(reg *registry.Registry, projectName string, spec newTaskSpec) (*
 	applyRunFields(task, runFieldChanges{Set: spec.Run})
 	if _, err := applyCardFields(task, spec.Card); err != nil {
 		return nil, err
+	}
+	if _, err := os.Lstat(task.FilePath); err == nil {
+		return nil, newTaskError("invalid_input", "task:%s already exists in project '%s'", spec.Name, projectName)
+	}
+	if task.Feature == "" && task.Parent != "" {
+		if parent, err := resolveTaskRef(reg, projectName, task.Parent); err == nil {
+			task.Feature = strings.TrimSpace(parent.Feature)
+		}
+	}
+	if task.Feature == "" {
+		task.Feature = ensureMiscGoal(reg, projectName, spec.Actor)
 	}
 	data, err := encodeTask(task)
 	if err != nil {

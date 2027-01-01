@@ -158,7 +158,7 @@ func loadWebState(reg *registry.Registry, currentProject string) (webStatePayloa
 		}
 
 		taskMap := buildTaskMap(tasks)
-		payload := buildTaskListJSON(name, "", tasks, taskMap, assignments, true)
+		payload := buildTaskListJSON(name, "", tasks, taskMap, assignments, readGoals(reg, name, tasks), true)
 
 		meta, err := loadProjectMeta(reg, name)
 		if err != nil {
@@ -420,7 +420,7 @@ func (h *taskWebHandler) writeTaskItem(w http.ResponseWriter, project string, ta
 		return
 	}
 	taskMap := buildTaskMap(tasks)
-	item := taskToJSONItem(task, taskMap, assignments, true)
+	item := taskToJSONItem(task, taskMap, assignments, readGoals(h.reg, project, tasks), true)
 	if err := attachComments(h.reg, &item); err != nil {
 		writeWebError(w, http.StatusInternalServerError, "internal", err.Error())
 		return

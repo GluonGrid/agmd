@@ -29,6 +29,7 @@ var taskDue string
 var taskLabels string
 var taskOrder string
 var taskDayOrder string
+var taskDay string
 
 // numberChange sets an optional number; Value nil clears it.
 type numberChange struct {
@@ -44,6 +45,7 @@ type cardFieldChanges struct {
 	Labels   *[]string
 	Order    *numberChange
 	DayOrder *numberChange
+	Day      *string
 }
 
 func (c cardFieldChanges) empty() bool {
@@ -54,7 +56,8 @@ func (c cardFieldChanges) empty() bool {
 func addCardFlags(c *cobra.Command) {
 	c.Flags().BoolVar(&taskCard, "card", false, "The user's own card on My board; needs a human task (--card=false clears it)")
 	c.Flags().StringVar(&taskParent, "parent", "", "Task one level up, same project (empty string clears it)")
-	c.Flags().StringVar(&taskDue, "due", "", "The day it is for, YYYY-MM-DD (empty string clears it)")
+	c.Flags().StringVar(&taskDue, "due", "", "The day it must be done by, YYYY-MM-DD (empty string clears it)")
+	c.Flags().StringVar(&taskDay, "day", "", "The day the user chose to look at it, YYYY-MM-DD, apart from --due (empty string clears it)")
 	c.Flags().StringVar(&taskLabels, "labels", "", "Comma-separated labels, replacing the old ones (empty string clears them)")
 	c.Flags().StringVar(&taskOrder, "order", "", "Place among its siblings, a whole number (empty string clears it)")
 	c.Flags().StringVar(&taskDayOrder, "day-order", "", "Place in the list of its day, a whole number (empty string clears it)")
@@ -73,13 +76,18 @@ func readCardFlags(cmd *cobra.Command) (cardFieldChanges, error) {
 		c.Parent = &parent
 	}
 	if flags.Changed("due") {
-		due := strings.TrimSpace(taskDue)
-		if due != "" {
-			if _, err := time.Parse(taskDueLayout, due); err != nil {
-				return c, newTaskError("invalid_input", "invalid --due '%s'. Use a real date as YYYY-MM-DD", due)
-			}
+		due, err := parseDayFlag("--due", taskDue)
+		if err != nil {
+			return c, err
 		}
-		c.Due = &due
+		c.Due = due
+	}
+	if flags.Changed("day") {
+		day, err := parseDayFlag("--day", taskDay)
+		if err != nil {
+			return c, err
+		}
+		c.Day = day
 	}
 	if flags.Changed("labels") {
 		if strings.ContainsAny(taskLabels, "\n\r") {
@@ -106,6 +114,17 @@ func readCardFlags(cmd *cobra.Command) (cardFieldChanges, error) {
 		}
 	}
 	return c, nil
+}
+
+// parseDayFlag checks a date flag; an empty value clears the field.
+func parseDayFlag(flag, value string) (*string, error) {
+	value = strings.TrimSpace(value)
+	if value != "" {
+		if _, err := time.Parse(taskDueLayout, value); err != nil {
+			return nil, newTaskError("invalid_input", "invalid %s '%s'. Use a real date as YYYY-MM-DD", flag, value)
+		}
+	}
+	return &value, nil
 }
 
 func parseNumberChange(flag, value string) (*numberChange, error) {
@@ -204,6 +223,10 @@ func applyCardFields(task *Task, c cardFieldChanges) ([]string, error) {
 		task.Due = *c.Due
 		describe("due", task.Due)
 	}
+	if c.Day != nil {
+		task.Day = *c.Day
+		describe("day", task.Day)
+	}
 	if c.Labels != nil {
 		task.Labels = *c.Labels
 		describe("labels", strings.Join(task.Labels, ", "))
@@ -257,14 +280,28 @@ func filterTasksByCard(tasks []*Task, card bool) []*Task {
 	return filtered
 }
 
-// printCardFields prints the card fields that are set, for `task show`.
-func printCardFields(task *Task, dim func(a ...interface{}) string) {
+// taskOwner says who does a task, from the two stored flags: "you" (the user's
+// own card), "waits" (a step that waits on the user) or "agent".
+func taskOwner(task *Task) string {
+	switch {
+	case task.Human && task.Card:
+		return "you"
+	case task.Human:
+		return "waits"
+	}
+	return "agent"
+}
+
+// printCardFields prints the card fields that are set, for `task show`; day
+// is the one the task shows (see goalSet.shownDay).
+func printCardFields(task *Task, day string, dim func(a ...interface{}) string) {
 	if task.Card {
 		fmt.Printf("%s true\n", dim("card:"))
 	}
 	for _, f := range []struct{ label, value string }{
 		{"parent:", task.Parent},
 		{"due:", task.Due},
+		{"day:", day},
 		{"labels:", strings.Join(task.Labels, ", ")},
 		{"order:", formatNumber(task.Order)},
 		{"day_order:", formatNumber(task.DayOrder)},

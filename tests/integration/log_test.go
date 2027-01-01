@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -80,12 +81,16 @@ type journalWatch struct {
 }
 
 // next returns the records written since the last call, failing unless
-// their types are want (in order).
+// their types are want (in order). The record of a Miscellaneous goal that
+// `task new` made by the way is passed over unless want names a goal.* type.
 func (w *journalWatch) next(want ...string) []journalRec {
 	w.t.Helper()
 	all := journal(w.t, w.registry, w.project)
 	added := all[w.seen:]
 	w.seen = len(all)
+	if !strings.Contains(strings.Join(want, ","), "goal.") {
+		added = slices.DeleteFunc(slices.Clone(added), func(r journalRec) bool { return strings.HasPrefix(r.Type, "goal.") })
+	}
 	var got []string
 	for _, r := range added {
 		got = append(got, r.Type)
@@ -125,7 +130,7 @@ func TestLog_EveryChangingCommandWritesOneRecord(t *testing.T) {
 
 	do("task", "new", "a", "--content", "first")
 	rec := w.next("task.created")[0]
-	if rec.Before != nil || rec.After["status"] != "pending" || rec.After["subject"] != "A" || rec.Actor != "cli" || rec.ID == "" || rec.T == "" {
+	if rec.Before != nil || rec.After["status"] != "pending" || rec.After["subject"] != "first" || rec.Actor != "cli" || rec.ID == "" || rec.T == "" {
 		t.Fatalf("created record = %+v", rec)
 	}
 	do("task", "new", "b", "--content", "second")
@@ -227,7 +232,7 @@ func TestLog_EveryChangingCommandWritesOneRecord(t *testing.T) {
 func TestLog_ActorFromEnvironment(t *testing.T) {
 	registry := logSetup(t)
 	t.Setenv("AGMD_ACTOR", "orchestrator")
-	run(t, "task", "new", "a", "--project", "p", "--content", "x")
+	run(t, "task", "new", "a", "--project", "p", "--content", "x", "--feature", "f")
 	run(t, "log", "add", "--type", "job.queued", "--project", "p")
 	run(t, "log", "add", "--type", "job.queued", "--project", "p", "--actor", "agent-run")
 	recs := journal(t, registry, "p")
@@ -252,7 +257,7 @@ func TestLog_WebBoardChangesAreRecordedAsApp(t *testing.T) {
 		t.Fatalf("create record = %+v", rec)
 	}
 	webDo(t, "PATCH", base+"/proj-a/a", map[string]any{"subject": "Renamed"}, nil)
-	requireChange(t, w.next("task.updated")[0], "a", "subject", "A", "Renamed")
+	requireChange(t, w.next("task.updated")[0], "a", "subject", "work", "Renamed")
 	webDo(t, "POST", base+"/proj-a/a/comments", map[string]any{"author": "user", "body": "hi"}, nil)
 	w.next("task.commented")
 	webDo(t, "DELETE", base+"/proj-a/a/claim", nil, nil)
@@ -267,7 +272,7 @@ func TestLog_WebBoardChangesAreRecordedAsApp(t *testing.T) {
 
 func TestLogAdd_SameKeyTwiceWritesOneRecord(t *testing.T) {
 	registry := logSetup(t)
-	run(t, "task", "new", "android-intent-view", "--project", "agents", "--content", "x")
+	run(t, "task", "new", "android-intent-view", "--project", "agents", "--content", "x", "--feature", "f")
 	args := []string{"log", "add", "--type", "mr.merged", "--project", "agents", "--task", "android-intent-view",
 		"--ref", "mr:agents!84", "--key", "mr.merged:agents!84", "--actor", "agent-run",
 		"--why", "Merged: https://example.com/84", "--data", `{"by":"user"}`}
@@ -377,7 +382,7 @@ func TestLogAdd_KeyMissingAfterACrashSurvivesAnUnkeyedWrite(t *testing.T) {
 
 func TestLogAdd_ExitCodes(t *testing.T) {
 	registry := logSetup(t)
-	run(t, "task", "new", "a", "--project", "p", "--content", "x")
+	run(t, "task", "new", "a", "--project", "p", "--content", "x", "--feature", "f")
 
 	_, err := runE(t, "log", "add", "--type", "no.such")
 	requireCode(t, err, "invalid_input", 2)
@@ -449,7 +454,7 @@ func TestLog_TornLastLineIsCutAtTheNextWrite(t *testing.T) {
 
 func TestLogList_FiltersOrderAndUnreadableLines(t *testing.T) {
 	registry := logSetup(t)
-	run(t, "task", "new", "a", "--project", "p", "--content", "x")
+	run(t, "task", "new", "a", "--project", "p", "--content", "x", "--feature", "f")
 	// Each rule writes its task.* record beside the event.
 	run(t, "log", "add", "--type", "mr.opened", "--project", "p", "--task", "a", "--key", "o", "--ref", "mr:p!1")
 	run(t, "log", "add", "--type", "mr.merged", "--project", "p", "--task", "a", "--key", "m", "--ref", "mr:p!1")
@@ -530,7 +535,7 @@ func TestLog_TurnIDFromTurnFile(t *testing.T) {
 	turnFile := filepath.Join(t.TempDir(), "current.json")
 	writeFile(t, turnFile, `{"turn": "60a01964-4ecb-497b-bce2-f461fb4cca26", "declared": null}`)
 	t.Setenv("AGMD_TURN_FILE", turnFile)
-	run(t, "task", "new", "a", "--project", "p", "--content", "x")
+	run(t, "task", "new", "a", "--project", "p", "--content", "x", "--feature", "f")
 	run(t, "log", "add", "--type", "job.queued", "--project", "p", "--key", "q1")
 
 	old := time.Now().Add(-7 * time.Hour)

@@ -38,11 +38,13 @@ type Task struct {
 	// (profile, model, effort, ...); see task_run_fields.go.
 	Run map[string]string `yaml:"run,omitempty"`
 	// Card marks the user's own card (always a human task). Parent is the
-	// task one level up in the same project, Due the day it is for, Order and
-	// DayOrder its place among its siblings and in its day; see task_card.go.
+	// task one level up in the same project, Due the day it must be done by, Day
+	// the day the user chose to look at it, Order and DayOrder its place among
+	// its siblings and in its day; see task_card.go.
 	Card     bool     `yaml:"card,omitempty"`
 	Parent   string   `yaml:"parent,omitempty"`
 	Due      string   `yaml:"due,omitempty"`
+	Day      string   `yaml:"day,omitempty"`
 	Labels   []string `yaml:"labels,omitempty"`
 	Order    *int     `yaml:"order,omitempty"`
 	DayOrder *int     `yaml:"day_order,omitempty"`
@@ -192,13 +194,14 @@ computed: ready, blocked (unfinished dependency), in_progress, completed.
 Commands:
   read          list [--all --status S --feature F --human|--no-human --tree]
                 show <t> [--raw], show --all, next (peek)
-  create        new <t> --content "..." [-p N -t T --feature F]
+  create        new <t> --content "..." [--subject S -p N -t T --feature F]
   change        update <t> [--content|--content-file|--subject|-p|-t|--feature]
   dependencies  dep add <t> <dep>, dep remove <t> <dep>
   lifecycle     next --claim, heartbeat, comment, status, unassign,
                 reopen, replace, move, delete, clean
   human tasks   new <t> --human [--check CMD], list --human, check
-  cards         new <t> --human --card [--parent T --due DATE], list --card
+  cards         new <t> --human --card [--parent T --due D --day D], list --card
+  goals         --feature is the goal (none: miscellaneous); agmd goal --help
   checks        check (human-task checks), lint [--all] (forgotten or
                 mislabelled; open tasks only unless --all)
   other         assign, emoji, web
@@ -229,8 +232,7 @@ History: every change is journaled; 'agmd log list --task <p>/<t>'.
 JSON: --json on every command; errors are one JSON line on stderr.
 Exit codes: 0 ok, 1 other, 2 invalid_input, 3 not_found (also: nothing to
 claim), 4 project_mismatch or completed (comment on a completed task,
-only with AGMD_COMPLETED_COMMENT=refuse),
-5 invalid_transition, 6 conflict.
+only with AGMD_COMPLETED_COMMENT=refuse), 5 invalid_transition, 6 conflict.
 
 Examples:
   agmd task next --claim --workflow-id W --json | jq -r .task.name
@@ -285,12 +287,18 @@ var taskNewCmd = &cobra.Command{
 Priority levels: 0=critical, 1=high, 2=medium (default), 3=low, 4=backlog
 Task types: bug, feature, task (default), chore
 
+The subject is the title every screen shows; without --subject it is the first
+sentence of the text. --feature is the task's goal (see 'agmd goal'). Without
+it a task with a --parent goes into its parent's goal, any other into
+'miscellaneous', which is made when first needed.
+
 Dependencies are added with 'agmd task dep add'. --blocked-by (or its
 synonym --depends-on) is a compatibility shorthand that sets them at creation,
 in the same step: use it when the task must never be ready without them.
 
 --card marks the user's own card on My board; it needs --human. --parent
-<task> (same project, cycles refused), --due YYYY-MM-DD, --labels a,b,
+<task> (same project, cycles refused), --due YYYY-MM-DD, --day YYYY-MM-DD
+(the day the user wants it on; hidden while its goal has a day), --labels a,b,
 --order N and --day-order N may be set on any task.
 
 Examples:
@@ -455,7 +463,8 @@ func init() {
 
 	taskNewCmd.Flags().StringVar(&taskProject, "project", "", "Project name (stable selector, overrides automatic resolution)")
 	taskNewCmd.Flags().StringVar(&taskRepoPath, "repo-path", "", "Resolve project from this repository path (worktree-aware)")
-	taskNewCmd.Flags().StringVar(&taskFeature, "feature", "", "Feature/session name for this task")
+	taskNewCmd.Flags().StringVar(&taskFeature, "feature", "", "The task's goal (default: its parent's, else miscellaneous)")
+	taskNewCmd.Flags().StringVar(&taskUpdateSubject, "subject", "", "Title (default: the first sentence of the text)")
 	taskNewCmd.Flags().StringVar(&taskContent, "content", "", "Task content/description")
 	taskNewCmd.Flags().StringVar(&taskBlockedBy, "blocked-by", "", "Comma-separated list of task dependencies (compatibility; prefer 'task dep add')")
 	taskNewCmd.Flags().StringVar(&taskDependsOn, "depends-on", "", "Synonym of --blocked-by (compatibility)")
@@ -594,6 +603,9 @@ type taskJSONItem struct {
 	Priority            int                 `json:"priority"`
 	Type                string              `json:"type"`
 	Feature             string              `json:"feature,omitempty"`
+	Goal                string              `json:"goal"`
+	Owner               string              `json:"owner"`
+	Day                 string              `json:"day"`
 	Human               bool                `json:"human,omitempty"`
 	Check               string              `json:"check,omitempty"`
 	Run                 map[string]string   `json:"run,omitempty"`
@@ -643,7 +655,7 @@ type taskMutationJSONPayload struct {
 	HoldUntil string `json:"hold_until,omitempty"`
 }
 
-func taskToJSONItem(task *Task, taskMap map[string]*Task, assignments map[string]taskAssignment, includeContent bool) taskJSONItem {
+func taskToJSONItem(task *Task, taskMap map[string]*Task, assignments map[string]taskAssignment, goals *goalSet, includeContent bool) taskJSONItem {
 	taskType := task.Type
 	if taskType == "" {
 		taskType = "task"
@@ -659,6 +671,9 @@ func taskToJSONItem(task *Task, taskMap map[string]*Task, assignments map[string
 		Priority:       task.Priority,
 		Type:           taskType,
 		Feature:        task.Feature,
+		Goal:           goals.goalName(task),
+		Owner:          taskOwner(task),
+		Day:            goals.shownDay(task),
 		Human:          task.Human,
 		Check:          task.Check,
 		Run:            task.Run,
@@ -692,7 +707,7 @@ func taskToJSONItem(task *Task, taskMap map[string]*Task, assignments map[string
 	return item
 }
 
-func buildTaskListJSON(projectName, feature string, tasks []*Task, taskMap map[string]*Task, assignments map[string]taskAssignment, includeContent bool) taskListJSONPayload {
+func buildTaskListJSON(projectName, feature string, tasks []*Task, taskMap map[string]*Task, assignments map[string]taskAssignment, goals *goalSet, includeContent bool) taskListJSONPayload {
 	payload := taskListJSONPayload{
 		Project: projectName,
 		Feature: feature,
@@ -710,7 +725,7 @@ func buildTaskListJSON(projectName, feature string, tasks []*Task, taskMap map[s
 		case StatusCompleted:
 			payload.Counts.Completed++
 		}
-		payload.Tasks = append(payload.Tasks, taskToJSONItem(task, taskMap, assignments, includeContent))
+		payload.Tasks = append(payload.Tasks, taskToJSONItem(task, taskMap, assignments, goals, includeContent))
 	}
 	payload.Counts.Total = len(tasks)
 	return payload
@@ -1526,6 +1541,8 @@ func runTaskList(cmd *cobra.Command, args []string) error {
 		return newTaskError("invalid_input", "cannot use --card with --no-card")
 	}
 
+	goals := readGoals(reg, projectName, tasks)
+
 	// Filter by feature if specified
 	if taskFeature != "" {
 		tasks = filterTasksByFeature(tasks, taskFeature)
@@ -1539,7 +1556,7 @@ func runTaskList(cmd *cobra.Command, args []string) error {
 
 	if len(tasks) == 0 {
 		if taskJSON {
-			return printTaskListJSON(projectName, tasks, map[string]*Task{}, assignments)
+			return printTaskListJSON(projectName, tasks, map[string]*Task{}, assignments, goals)
 		}
 		if taskFeature != "" {
 			fmt.Printf("%s No tasks for project '%s' with feature '%s'\n", yellow("!"), projectName, taskFeature)
@@ -1638,7 +1655,7 @@ func runTaskList(cmd *cobra.Command, args []string) error {
 		visible = filtered
 	}
 	if taskJSON {
-		return printTaskListJSON(projectName, visible, taskMap, assignments)
+		return printTaskListJSON(projectName, visible, taskMap, assignments, goals)
 	}
 
 	// Count by status
@@ -1705,7 +1722,7 @@ func runTaskList(cmd *cobra.Command, args []string) error {
 		fmt.Printf("%s%s %s\n", statusBadge, prioType, t.Name)
 
 		// Subject (if different from name)
-		if t.Subject != "" && t.Subject != strings.Title(strings.ReplaceAll(t.Name, "-", " ")) {
+		if t.Subject != "" && t.Subject != slugTitle(t.Name) {
 			fmt.Printf("  %s\n", t.Subject)
 		}
 
@@ -1713,7 +1730,7 @@ func runTaskList(cmd *cobra.Command, args []string) error {
 		if t.Content != "" {
 			lines := strings.SplitN(t.Content, "\n", 2)
 			preview := strings.TrimSpace(lines[0])
-			if preview != "" {
+			if preview != "" && preview != t.Subject {
 				fmt.Printf("  %s\n", dim(preview))
 			}
 		}
@@ -1761,6 +1778,11 @@ func runTaskNew(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	subject := strings.TrimSpace(taskUpdateSubject)
+	if subject == "" && cmd.Flags().Changed("subject") {
+		return newTaskError("invalid_input", "--subject cannot be empty")
+	}
+
 	// Determine content source
 	content := taskContent
 	if content == "" && !isTerminal(os.Stdin) {
@@ -1777,6 +1799,8 @@ func runTaskNew(cmd *cobra.Command, args []string) error {
 	}
 	task, err := createTask(reg, projectName, newTaskSpec{
 		Name:      name,
+		Subject:   subject,
+		Actor:     logActor(""),
 		Content:   content,
 		Priority:  taskPriority,
 		Type:      taskType,
@@ -1824,6 +1848,7 @@ func runTaskNew(cmd *cobra.Command, args []string) error {
 	}
 	infoMsg += ")"
 	fmt.Println(infoMsg)
+	printHiddenDay(reg, projectName, task, cardFields)
 
 	// Open editor unless --no-editor or content was provided
 	if taskNoEditor || taskContent != "" || !isTerminal(os.Stdin) {
@@ -1881,7 +1906,8 @@ func runTaskShow(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to load assignments: %w", err)
 	}
 
-	item := taskToJSONItem(task, taskMap, assignments, true)
+	goals := readGoals(reg, projectName, tasks)
+	item := taskToJSONItem(task, taskMap, assignments, goals, true)
 	if err := attachComments(reg, &item); err != nil {
 		return fmt.Errorf("failed to load comments: %w", err)
 	}
@@ -1905,7 +1931,15 @@ func runTaskShow(cmd *cobra.Command, args []string) error {
 	}
 	if task.Feature != "" {
 		fmt.Printf("%s %s\n", dim("feature:"), task.Feature)
+		if g := goals.find(task.Feature); g != nil {
+			onDay := ""
+			if g.Day != "" {
+				onDay = " (day " + g.Day + ")"
+			}
+			fmt.Printf("%s %s%s\n", dim("goal:"), g.Title, onDay)
+		}
 	}
+	fmt.Printf("%s %s\n", dim("owner:"), item.Owner)
 	if task.Human {
 		fmt.Printf("%s human\n", dim("for:"))
 	}
@@ -1915,7 +1949,7 @@ func runTaskShow(cmd *cobra.Command, args []string) error {
 	if len(task.Run) > 0 {
 		fmt.Printf("%s %s\n", dim("run:"), formatRunFields(task.Run))
 	}
-	printCardFields(task, dim)
+	printCardFields(task, item.Day, dim)
 	if task.ReplacedBy != "" {
 		fmt.Printf("%s %s\n", dim("replaced by:"), task.ReplacedBy)
 	}
@@ -1967,6 +2001,8 @@ func runTaskShowAll(reg *registry.Registry) error {
 		return fmt.Errorf("failed to load assignments: %w", err)
 	}
 
+	goals := readGoals(reg, projectName, tasks)
+
 	// Filter by feature if specified
 	if taskFeature != "" {
 		tasks = filterTasksByFeature(tasks, taskFeature)
@@ -1975,7 +2011,7 @@ func runTaskShowAll(reg *registry.Registry) error {
 	if len(tasks) == 0 {
 		if taskJSON {
 			emptyTaskMap := map[string]*Task{}
-			return printJSON(buildTaskListJSON(projectName, taskFeature, tasks, emptyTaskMap, assignments, true))
+			return printJSON(buildTaskListJSON(projectName, taskFeature, tasks, emptyTaskMap, assignments, goals, true))
 		}
 		if taskFeature != "" {
 			return newTaskError("not_found", "no tasks found for project '%s' with feature '%s'", projectName, taskFeature)
@@ -1990,7 +2026,7 @@ func runTaskShowAll(reg *registry.Registry) error {
 	}
 	sorted := sortTasksByPriorityAndStatus(tasks, taskMap)
 	if taskJSON {
-		return printJSON(buildTaskListJSON(projectName, taskFeature, sorted, taskMap, assignments, true))
+		return printJSON(buildTaskListJSON(projectName, taskFeature, sorted, taskMap, assignments, goals, true))
 	}
 
 	fmt.Printf("Tasks for: %s\n\n", cyan(projectName))
@@ -2010,6 +2046,7 @@ func runTaskShowAll(reg *registry.Registry) error {
 		if t.Feature != "" {
 			fmt.Printf("%s %s\n", dim("feature:"), t.Feature)
 		}
+		fmt.Printf("%s %s\n", dim("owner:"), taskOwner(t))
 		if t.Human {
 			fmt.Printf("%s human\n", dim("for:"))
 		}

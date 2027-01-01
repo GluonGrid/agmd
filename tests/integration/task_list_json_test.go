@@ -71,7 +71,7 @@ func TestTaskListJSON_FlatShapeUnchanged(t *testing.T) {
 	}
 
 	api := listedTask(t, payload, "create-api")
-	if got, want := keysOf(api), "computed_status,created_at,dependencies,depends_on,id,name,pending_dependencies,priority,project,status,subject,type,updated_at"; got != want {
+	if got, want := keysOf(api), "computed_status,created_at,day,dependencies,depends_on,feature,goal,id,name,owner,pending_dependencies,priority,project,status,subject,type,updated_at"; got != want {
 		t.Errorf("task keys = %s\nwant       %s", got, want)
 	}
 	if api["status"] != "pending" || api["computed_status"] != "blocked" || api["priority"] != float64(1) || api["type"] != "feature" {

@@ -104,6 +104,7 @@ func (h *taskWebHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	task, err := createTask(h.reg, project, newTaskSpec{
 		Name:      name,
 		Subject:   body.Subject,
+		Actor:     actorApp,
 		Content:   body.Content,
 		Priority:  priority,
 		Type:      strings.ToLower(strings.TrimSpace(body.Type)),

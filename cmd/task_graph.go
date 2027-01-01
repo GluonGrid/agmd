@@ -62,9 +62,9 @@ func resolveTaskDependencies(task *Task, taskMap map[string]*Task) []taskDepende
 // buildTaskGraphJSON is the flat list payload plus one edge per dependency
 // of each listed task. An edge's target may be absent from tasks (completed
 // and hidden without --all, filtered out, or missing).
-func buildTaskGraphJSON(projectName, feature string, tasks []*Task, taskMap map[string]*Task, assignments map[string]taskAssignment) taskGraphJSONPayload {
+func buildTaskGraphJSON(projectName, feature string, tasks []*Task, taskMap map[string]*Task, assignments map[string]taskAssignment, goals *goalSet) taskGraphJSONPayload {
 	payload := taskGraphJSONPayload{
-		taskListJSONPayload: buildTaskListJSON(projectName, feature, tasks, taskMap, assignments, false),
+		taskListJSONPayload: buildTaskListJSON(projectName, feature, tasks, taskMap, assignments, goals, false),
 		Edges:               []taskDependencyEdge{},
 	}
 	now := taskNow()
@@ -88,9 +88,9 @@ func buildTaskGraphJSON(projectName, feature string, tasks []*Task, taskMap map[
 
 // printTaskListJSON prints the list as the flat payload, or with --tree as
 // the graph payload.
-func printTaskListJSON(projectName string, tasks []*Task, taskMap map[string]*Task, assignments map[string]taskAssignment) error {
+func printTaskListJSON(projectName string, tasks []*Task, taskMap map[string]*Task, assignments map[string]taskAssignment, goals *goalSet) error {
 	if taskTree {
-		return printJSON(buildTaskGraphJSON(projectName, taskFeature, tasks, taskMap, assignments))
+		return printJSON(buildTaskGraphJSON(projectName, taskFeature, tasks, taskMap, assignments, goals))
 	}
-	return printJSON(buildTaskListJSON(projectName, taskFeature, tasks, taskMap, assignments, false))
+	return printJSON(buildTaskListJSON(projectName, taskFeature, tasks, taskMap, assignments, goals, false))
 }

@@ -9,7 +9,7 @@ concurrent processes.
 ## Concurrency Rules
 
 - Every read-modify-write of a project's files (task `.md` files,
-  `assignments.json`, `project.json`, `comments/*.json`) must hold `lockProject(reg, project)`
+  `goals/*.md`, `assignments.json`, `project.json`, `comments/*.json`) must hold `lockProject(reg, project)`
   (`cmd/task_lock.go`). Never hold it while waiting for user input, and never
   call it while already holding it: flock is per open file, so a nested call
   in the same process blocks forever.
@@ -95,6 +95,22 @@ one that is not, and `loadTask` reads a card without `human` as human.
 - `saveTask` stamps `updated_at`; `createTask` sets `created_at`;
   `setTaskStatus` sets `completed_at`. Never invent timestamps for old tasks.
 
+## Goals
+
+- A task's goal is its `feature` value; compare goals with `goalKey` only
+  (`goalSet.find`), never the strings. A goal file holds what the goal has of
+  its own (title, order, day); "done", the counts, a task's `owner`
+  (`taskOwner`) and its shown `day` (`goalSet.shownDay`) are computed, never
+  stored. Every task JSON item goes through `taskToJSONItem` with the goals of
+  the whole project, not of a filtered list.
+- A reader goes on when a goal file is unreadable (`readGoals` warns); a
+  command that changes goals stops (`goalContext(true)`).
+- `createTask` alone applies the no-goal rule (parent's goal, else
+  `ensureMiscGoal`), so the CLI and the web board cannot differ.
+  `miscellaneous` has no order and is always last.
+- Every change of a goal file writes one `goal.*` record (`saveGoals`,
+  `logGoalChange`), which triggers no rule and fires no intent.
+
 ## Layout
 
 - `cmd/task.go` — task model, storage, and all `agmd task` subcommands
@@ -109,12 +125,17 @@ one that is not, and `loadTask` reads a card without `human` as human.
 - `cmd/task_dep.go` — `task dep add|remove` (cycle refusal) and the aliases
   `task blocked-by`/`task unblock`
 - `cmd/task_card.go` — card fields (`card`, `parent`, `due`, `labels`,
-  `order`, `day_order`): flags, checks, parent cycles, at most three levels
+  `order`, `day_order`, `day`) and `taskOwner`: flags, checks, parent cycles, at most three levels
   (`maxTaskLevels`); `deleteTask` refuses a parent. A new task field goes
   into `Task`, `encodeTask`, `taskJSONItem` and `taskSnapshot`
+- `cmd/task_title.go` — title from the text's first sentence, `subjectIsSlug`
+- `cmd/goal.go` — `agmd goal list|show|new|update|move`; `cmd/goal_store.go` —
+  goal files, `goalSet`, `ensureMiscGoal`; `cmd/goal_order.go` — `place` (the
+  roadmap order) and `saveGoals`
 - `cmd/task_replace.go` — `task replace` (close as replaced, move dependents)
 - `cmd/task_check*.go` — `task check` (run checks of open human tasks)
-- `cmd/task_lint.go` — `task lint` (unflagged `human-` tasks, replaced-but-open)
+- `cmd/task_lint.go` — `task lint` (unflagged `human-` tasks, replaced-but-open,
+  no goal, title is only the slug)
 - `cmd/task_move.go` — `task move` (to another project; takes both project
   locks with `lockTwoProjects`, always in name order)
 - `cmd/task_lock*.go` — per-project file lock and atomic file writes
