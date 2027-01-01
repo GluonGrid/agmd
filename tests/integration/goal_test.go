@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -589,4 +590,35 @@ func TestGoal_LogAddRefusesGoalEvents(t *testing.T) {
 	setup(t)
 	chdir(t)
 	refused(t, 2, "log", "add", "--type", "goal.moved", "--project", "p")
+}
+
+// A feature that cannot be a file name is refused by every command that would
+// write its file, as the real binary reports it: exit 2 and one JSON line.
+func TestGoal_NameThatIsNoFileName(t *testing.T) {
+	registry := setup(t)
+	chdir(t)
+	fileTask(t, "a", "--feature", "ui/web")
+	fileTask(t, "b", "--feature", "v1")
+	for _, args := range []string{
+		"update ui/web --title UI", "update ui/web --day 2027-01-05",
+		"move ui/web first", "move v1 before ui/web", "new ui/web",
+	} {
+		c := exec.Command(agmdBinary(t), append(append([]string{"goal"}, strings.Fields(args)...), "--project", "p", "--json")...)
+		c.Env = os.Environ()
+		var stderr strings.Builder
+		c.Stderr = &stderr
+		c.Run() //nolint:errcheck // the exit status is checked below
+		var payload struct{ Error struct{ Code string } }
+		if err := json.Unmarshal([]byte(stderr.String()), &payload); err != nil || payload.Error.Code != "invalid_input" || c.ProcessState.ExitCode() != 2 {
+			t.Errorf("goal %s: exit %d, stderr %q; want exit 2 and invalid_input as JSON", args, c.ProcessState.ExitCode(), stderr.String())
+		}
+	}
+	if fileExists(filepath.Join(registry, "task", "p", "goals")) {
+		t.Error("a refused command wrote a goal file")
+	}
+	// Reading it works, and so does a name nobody uses: not found, exit 3.
+	if out := inP(t, "goal", "show", "ui/web"); !strings.Contains(out, "a  Do a") {
+		t.Errorf("show: %s", out)
+	}
+	refused(t, 3, "goal", "show", "ui/none", "--project", "p")
 }

@@ -343,6 +343,9 @@ func runGoalUpdate(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := validateGoalName(goal.Name); err != nil {
+		return err // a feature in use may be no file name
+	}
 	before := goalSnapshot(goal)
 	if title != nil {
 		goal.Title = *title
