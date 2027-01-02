@@ -719,3 +719,51 @@ func TestTaskConcurrency_IntentFiledWhileItsEventArrivesFiresOnce(t *testing.T) 
 		}
 	}
 }
+
+// Parallel writers of goals: one Miscellaneous, no lost goal, and an order
+// without gaps or doubles.
+func TestTaskConcurrency_Goals(t *testing.T) {
+	registry := setup(t)
+	const n = 12
+	for i, r := range runParallel(t, n, func(i int) []string {
+		if i%2 == 0 {
+			return []string{"task", "new", fmt.Sprintf("t%02d", i), "--project", "p", "--content", "x"}
+		}
+		return []string{"goal", "new", fmt.Sprintf("g%02d", i), "--project", "p"}
+	}) {
+		if r.err != nil {
+			t.Fatalf("process %d: %v", i, r.err)
+		}
+	}
+	made := 0
+	for _, rec := range journal(t, registry, "p") {
+		if rec.Type == "goal.created" && rec.Data["goal"] == "miscellaneous" {
+			made++
+		}
+	}
+	if made != 1 {
+		t.Errorf("miscellaneous was made %d times", made)
+	}
+	requireSequence := func() {
+		t.Helper()
+		all := goals(t)
+		if len(all) != n/2+1 {
+			t.Fatalf("%d goals, want %d", len(all), n/2+1)
+		}
+		for i, g := range all[:n/2] {
+			if g.Order == nil || *g.Order != i+1 {
+				t.Fatalf("goal %d = %+v", i, g)
+			}
+		}
+	}
+	requireSequence()
+	for i, r := range runParallel(t, n, func(i int) []string {
+		where := []string{"first", "last", "up", "down"}[i%4]
+		return []string{"goal", "move", fmt.Sprintf("g%02d", i%(n/2)*2+1), where, "--project", "p"}
+	}) {
+		if r.err != nil {
+			t.Fatalf("move %d: %v", i, r.err)
+		}
+	}
+	requireSequence()
+}

@@ -74,7 +74,7 @@ func ruleSetup(t *testing.T) (string, *journalWatch) {
 	t.Helper()
 	registry := logSetup(t)
 	t.Setenv("AGMD_CLAIM_TTL", "")
-	run(t, "task", "new", "a", "--project", "p", "--content", "x")
+	run(t, "task", "new", "a", "--project", "p", "--content", "x", "--feature", "f")
 	w := &journalWatch{t: t, registry: registry, project: "p"}
 	w.next("task.created")
 	return registry, w

@@ -35,7 +35,8 @@ agmd task new setup-db --content "Set up database schema"
 agmd task new fix-auth -t bug -p 0 --content "Critical auth bug"
 agmd task new add-dark-mode -t feature -p 1 --content "Add dark mode"
 agmd task new create-api --content "Create endpoints"
-agmd task new setup-db --feature auth     # Scope task to a feature
+agmd task new setup-db --feature auth     # Put it in the goal auth (without: miscellaneous)
+agmd task new setup-db --subject "Set up the database" --content "..."  # Own title (default: the first sentence)
 agmd task new merge-pr --human --content "Merge PR #12"   # A step only you can do
 agmd task new merge-pr --human --check "gh pr view 12 --json state -q .state | grep -qx MERGED"
 
@@ -67,7 +68,7 @@ agmd task replace old-task --by new-task  # Close as replaced, move its dependen
 agmd task move setup-db --to-project infra  # Move to another project (keeps id, comments)
 agmd task comment setup-db --delete 2     # Delete comment #2 (yours; others need --force)
 agmd task check                           # Complete open human tasks whose check passes
-agmd task lint                            # Find unflagged human- tasks and replaced-but-open ones (--all: completed too)
+agmd task lint                            # Find forgotten and mislabelled tasks, and those without a goal or title
 agmd task dep add create-api setup-db     # Add dependency (refuses cycles)
 agmd task dep remove create-api setup-db  # Remove dependency
 
@@ -115,13 +116,14 @@ agmd task new ui-polish --set run.profile=frontend --set run.effort=high
 agmd task update ui-polish --set run.model=opus --unset run.effort
 ```
 
-**Cards.** Your own cards (the app's My board) are human tasks with a mark, so agents are never handed one. Six optional fields, set with flags on `task new` and `task update`:
+**Cards.** Your own cards (the app's My board) are human tasks with a mark, so agents are never handed one. Optional fields, set with flags on `task new` and `task update`:
 
 | Field | Flag | Clear | Meaning |
 |---|---|---|---|
 | `card` | `--card` | `--card=false` | your own card; refused on a task that is not for the human |
 | `parent` | `--parent <task>` | `--parent ""` | the task one level up, in the same project; a cycle and a fourth level are refused (`conflict`) |
-| `due` | `--due YYYY-MM-DD` | `--due ""` | the day it is for |
+| `due` | `--due YYYY-MM-DD` | `--due ""` | the day it must be done by |
+| `day` | `--day YYYY-MM-DD` | `--day ""` | the day you chose to look at it, apart from `due`; not shown while its goal has a day (see [Goals](#goals)) |
 | `labels` | `--labels a,b` | `--labels ""` | tags; the flag replaces the whole list |
 | `order` | `--order <n>` | `--order ""` | its place among its siblings (whole number) |
 | `day_order` | `--day-order <n>` | `--day-order ""` | its place in the list of its day (whole number) |
@@ -136,9 +138,42 @@ agmd task new pick-colours --human --card --parent website --due 2027-01-15 --la
 agmd task update pick-colours --due 2027-01-16 --day-order 1
 ```
 
+**Owner.** Every task has an `owner`, worked out from the two flags and never stored: `you` (`human` and `card`), `waits` (`human` without `card`: a step that waits on you) or `agent` (the rest).
+
+**Title.** `subject` is the task's title everywhere. `task new` takes it from `--subject`, else from the first sentence of the text (Markdown marks left out, at most 100 characters), else from the name.
+
 **Moving a task.** `agmd task move <task> --to-project <project>` moves a task that was filed in the wrong project. It keeps its name, id, text, fields (human flag, check, priority…), comments and `created_at`/`completed_at`; `updated_at` records the move and the task gets the comment `Moved from project '<from>'.` (`--author`, else `$AGMD_AUTHOR`, else `user`). The move holds the locks of both projects (taken in name order, so opposite moves cannot deadlock). It fails with `conflict` when the task has dependencies or dependents (they would cross projects; remove them with `task dep remove` first) or a parent or children (clear them with `task update <task> --parent ""` first), when the target already has a task of that name or id, or while another workflow holds a claim on it; pass `--workflow-id` to move your own claim along. The target project must exist: a mistyped name is refused with `invalid_input` naming similar existing projects; pass `--create` to create it. `--json` prints `{"ok":true,"action":"move","project":"<to>","from_project":"<from>",...}`. `task replace --by` still only accepts a task of the same project: move the replacement first if needed.
 
-**Lint.** `agmd task lint [--project p] [--all]` lists tasks named `human-…` that are not flagged human (they are hidden from `list --human`; fix with `task update <task> --human`) and open tasks with a comment stating they were `replaced by <task>` or `superseded by <task>` (fix with `task replace`). `<task>` must be a task of the project, a `<project>/<task>` reference or a hyphenated name, and a plan or negation (“should be replaced by…”, “not replaced by…”) does not count. Only open tasks are listed; `--all` also checks completed ones. One line per finding, `<project>/<task> <kind>: <detail>`; `--json` for programs. The exit status is 0 either way.
+**Lint.** `agmd task lint [--project p] [--all]` lists tasks named `human-…` that are not flagged human (they are hidden from `list --human`; fix with `task update <task> --human`) and open tasks with a comment stating they were `replaced by <task>` or `superseded by <task>` (fix with `task replace`), open tasks in no goal (`no-goal`; fix with `task update <task> --feature <goal>`) and open tasks whose title is only their name (`subject-is-slug`; fix with `task update <task> --subject "..."`). In a comment, `<task>` must be a task of the project, a `<project>/<task>` reference or a hyphenated name, and a plan or negation (“should be replaced by…”, “not replaced by…”) does not count. Only open tasks are listed; `--all` also checks completed ones. One line per finding, `<project>/<task> <kind>: <detail>`; `--json` for programs. The exit status is 0 either way.
+
+### Goals
+
+Project > Goal > Task > Sub-task. A task's goal is its `feature` value, compared without case; the order of the goals is the project's roadmap.
+
+```bash
+agmd goal new v1-launch --title "V1 launch"     # Placed last; --day YYYY-MM-DD puts it on a day
+agmd goal list                                  # Open goals in order (--all: the done ones too)
+agmd goal show v1-launch                        # One goal with its tasks
+agmd goal update v1-launch --day 2027-01-15     # Title or day (--day "" clears it)
+agmd goal move v1-launch up                     # up, down, first, last
+agmd goal move v1-launch before quiz-builder    # before or after another goal
+agmd task new site --feature v1-launch --content "Build the site."
+```
+
+- A goal is **done** when it has tasks and all are completed. This is worked out, not stored.
+- While a goal has a **day**, its tasks show none of their own; a day they have is kept and shows again once the goal's is cleared.
+- **No task without a goal.** `task new` without `--feature` puts a task with a `--parent` into its parent's goal and any other into `miscellaneous`, which is made when first needed and is always last. This holds for agents and the web board too. Clearing it later (`task update --feature ""`) still works; `task lint` then lists the task.
+- A feature nobody made a goal of is listed as a goal too, without an order, below those that have one. `goal new`, `goal update` or `goal move` on it makes its file. A move gives an order to the goals above it that had none.
+- `up` and `down` pass the next open goal; done goals in between are skipped.
+
+`--json` works on every command. `goal list` prints `{"project", "goals": [...]}`, `goal show` the object of `task list --json` plus `"goal"`, the others `{"ok", "action", "project", "goal"}`. A goal is:
+
+```json
+{"name":"v1-launch","project":"demo","title":"V1 launch","order":1,"day":"2027-01-15","done":false,
+ "counts":{"total":5,"ready":2,"blocked":1,"in_progress":0,"completed":2},"created_at":"...","updated_at":"..."}
+```
+
+`order` is left out when nobody placed the goal; `day` is `""` when it has none.
 
 ### Undoing a completion
 
@@ -229,12 +264,12 @@ agmd task unassign --all --workflow-id agent-1
 
 ### Task list JSON
 
-`agmd task list --json` is flat and stable: one object per task, nothing nested beyond what is shown. `depends_on` lists the references as stored (task names); `dependencies` lists the same tasks resolved to their canonical `id` and `name` (a reference that matches no task keeps its name and gets `"missing": true`, no id). `pending_dependencies` appears on blocked tasks only. Fields such as `feature`, `human`, `check` and `assignment` are left out when empty.
+`agmd task list --json` is flat and stable: one object per task, nothing nested beyond what is shown. `depends_on` lists the references as stored (task names); `dependencies` lists the same tasks resolved to their canonical `id` and `name` (a reference that matches no task keeps its name and gets `"missing": true`, no id). `pending_dependencies` appears on blocked tasks only. Fields such as `feature`, `human`, `check` and `assignment` are left out when empty. Every task carries `goal` (the name of its goal, `""` for an old task without one), `owner` (`you`, `waits` or `agent`) and `day` (`""` when it shows none); see [Goals](#goals).
 
 ```json
 {"project":"demo","tasks":[
-  {"id":"tsk_eaf579d3d99c6f8b","name":"setup-db","project":"demo","subject":"Setup Db","status":"pending","computed_status":"ready","priority":2,"type":"task","depends_on":[],"dependencies":[]},
-  {"id":"tsk_33cbcfa186886107","name":"create-api","project":"demo","subject":"Create Api","status":"pending","computed_status":"blocked","priority":2,"type":"task","depends_on":["setup-db"],"dependencies":[{"id":"tsk_eaf579d3d99c6f8b","name":"setup-db"}],"pending_dependencies":["setup-db"]}],
+  {"id":"tsk_eaf579d3d99c6f8b","name":"setup-db","project":"demo","subject":"Set up the database","status":"pending","computed_status":"ready","priority":2,"type":"task","feature":"api","goal":"api","owner":"agent","day":"","depends_on":[],"dependencies":[]},
+  {"id":"tsk_33cbcfa186886107","name":"create-api","project":"demo","subject":"Create the endpoints","status":"pending","computed_status":"blocked","priority":2,"type":"task","feature":"api","goal":"api","owner":"agent","day":"","depends_on":["setup-db"],"dependencies":[{"id":"tsk_eaf579d3d99c6f8b","name":"setup-db"}],"pending_dependencies":["setup-db"]}],
  "counts":{"total":2,"ready":1,"blocked":1,"in_progress":0,"completed":0}}
 ```
 
@@ -274,7 +309,7 @@ The server binds to `127.0.0.1` and refuses requests from other sites (foreign `
 
 agmd keeps a journal of what happened to the board: one JSON record per line in `~/.agmd/log/<project>/<YYYY-MM>.jsonl` (records without a project in `log/_/`, `turn.*` records in `log/_turn/`). It is append-only and written under the project lock.
 
-Every agmd command that changes a task writes a `task.*` record by itself, with the changed fields before and after: `task.created`, `task.status`, `task.claimed`, `task.released`, `task.commented`, `task.comment_deleted`, `task.updated`, `task.reopened`, `task.replaced`, `task.moved`, `task.deleted`, `task.dep`. So a change from the web board, a script or a command typed by hand is in the journal without anyone reporting it. A task's body is recorded as a short hash and a comment as its number and author, not their text. A heartbeat or a resumed claim changes nothing and writes nothing.
+Every agmd command that changes a task writes a `task.*` record by itself, with the changed fields before and after: `task.created`, `task.status`, `task.claimed`, `task.released`, `task.commented`, `task.comment_deleted`, `task.updated`, `task.reopened`, `task.replaced`, `task.moved`, `task.deleted`, `task.dep`. A change of a goal writes `goal.created`, `goal.updated` or `goal.moved` (the goal in `data.goal`; `data.goals` is the new order when other goals got a new number). So a change from the web board, a script or a command typed by hand is in the journal without anyone reporting it. A task's body is recorded as a short hash and a comment as its number and author, not their text. A heartbeat or a resumed claim changes nothing and writes nothing.
 
 Others report outside events with `agmd log add`:
 
@@ -295,7 +330,7 @@ agmd log show <id>
 ```
 
 - An event that names a task can change it: see [Rules](#rules).
-- `--type` must be a known event (`job.*`, `mr.*`, `deploy.*`, `decision.*`, `human.*`, `schedule.fired`, `artifact.shared`, `turn.*`, `ledger.error`); `task.*` records are agmd's own. Exit 2 for bad arguments or an unknown type.
+- `--type` must be a known event (`job.*`, `mr.*`, `deploy.*`, `decision.*`, `human.*`, `schedule.fired`, `artifact.shared`, `turn.*`, `ledger.error`); `task.*` and `goal.*` records are agmd's own. Exit 2 for bad arguments or an unknown type.
 - `--key` makes a report idempotent per (key, project, task): when that project's journal already holds the key for the same task, nothing is written, the first record's id is printed and the exit is 0. The same key reported for two tasks applies to each once, so an MR with tasks c and d is settled by `--key 'mr.merged:agents!84'` reported once with `--task c` and once with `--task d`. A `--shadow` report keeps its key apart (the live report of the same event still runs). Keys are kept for good in `log/<project>/keys.idx` (rebuilt from the journal when it is missing, or when it is in the format of an older agmd). Keys may not start with `@` or `shadow:`.
 - A task that does not exist: exit 3, and the event is still written with `"task_missing": true`. A rule that refuses: exit 5.
 - The actor of `log add` is `--actor`, else `$AGMD_ACTOR`, else `cli`. On agmd's own records it is `$AGMD_ACTOR`, else the command's `--author`/`--workflow-id`, else `cli`; the web board writes `app`, `task check` writes `check`. The turn id is read from the JSON file named by `$AGMD_TURN_FILE` (`{"turn": "..."}`), unless it is older than 6 hours.
@@ -403,7 +438,7 @@ agmd track --no-task "restart of a stuck watch, no project" -i "Restart the watc
 
 ## Storage
 
-Each task is a markdown file with YAML frontmatter at `~/.agmd/task/<project>/<name>.md`. The frontmatter carries `created_at`, `updated_at` and `completed_at` (RFC 3339, UTC; tasks created before these existed simply lack them), and `completion_counts_at` for a completion with `--hold`. Claims live in `<project>/assignments.json` and comments in `<project>/comments/<task-id>.json`. The journal is in `~/.agmd/log/` (see [Journal](#journal)). Set `AGMD_HOME` to use another directory. Because tasks are plain files, you can version `~/.agmd` with git to carry it between machines. Back up `log/` together with `task/`: the journal holds the same subjects, checks and paths as the tasks, and its keys are what make a repeated report a no-op.
+Each task is a markdown file with YAML frontmatter at `~/.agmd/task/<project>/<name>.md`. The frontmatter carries `created_at`, `updated_at` and `completed_at` (RFC 3339, UTC; tasks created before these existed simply lack them), and `completion_counts_at` for a completion with `--hold`. Claims live in `<project>/assignments.json` and comments in `<project>/comments/<task-id>.json`. Each goal is one small file, `<project>/goals/<goal>.md`, with its `title`, `order` and `day`. The journal is in `~/.agmd/log/` (see [Journal](#journal)). Set `AGMD_HOME` to use another directory. Because tasks are plain files, you can version `~/.agmd` with git to carry it between machines. Back up `log/` together with `task/`: the journal holds the same subjects, checks and paths as the tasks, and its keys are what make a repeated report a no-op.
 
 ## Installation
 

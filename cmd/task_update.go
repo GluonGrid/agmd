@@ -38,7 +38,8 @@ back to agents), --check sets a human task's check (--check "" clears it).
 --set run.<key>=<value> sets a free run field (profile, model, effort, ...;
 repeatable, an empty value clears it) and --unset run.<key> clears one.
 --card marks the user's own card (human tasks only, --card=false clears it).
---parent <task> (same project, cycles refused), --due YYYY-MM-DD, --labels a,b
+--parent <task> (same project, cycles refused), --due YYYY-MM-DD, --day YYYY-MM-DD
+(the day the user wants it on; hidden while its goal has a day), --labels a,b
 (replaces the list), --order N and --day-order N: an empty value clears each.
 
 A completed task is refused with "invalid_transition" (status 5) unless
@@ -86,7 +87,7 @@ func init() {
 		c.Flags().StringVar(&taskRepoPath, "repo-path", "", "Resolve project from this repository path (worktree-aware)")
 		c.Flags().IntVarP(&taskEditPriority, "priority", "p", -1, "New priority (0=critical, 1=high, 2=medium, 3=low, 4=backlog)")
 		c.Flags().StringVarP(&taskEditType, "type", "t", "", "New type (bug, feature, task, chore)")
-		c.Flags().StringVar(&taskFeature, "feature", "", "New feature (empty string clears it)")
+		c.Flags().StringVar(&taskFeature, "feature", "", "New goal (feature; empty string clears it)")
 		c.Flags().BoolVar(&taskHuman, "human", false, "Mark as a task for the human (--human=false clears it)")
 		c.Flags().StringVar(&taskCheck, "check", "", "Shell command whose exit 0 means the human step is done (--check \"\" clears it)")
 		c.Flags().StringVar(&taskUpdateSubject, "subject", "", "New subject (title)")
@@ -193,7 +194,7 @@ func readTaskUpdate(cmd *cobra.Command, action string) (taskUpdate, error) {
 	}
 
 	if u.empty() {
-		return u, newTaskError("invalid_input", "specify at least one of --content, --content-file, --subject, --priority, --type, --feature, --human, --check, --set, --unset, --card, --parent, --due, --labels, --order or --day-order")
+		return u, newTaskError("invalid_input", "specify at least one of --content, --content-file, --subject, --priority, --type, --feature, --human, --check, --set, --unset, --card, --parent, --due, --day, --labels, --order or --day-order")
 	}
 	return u, nil
 }
@@ -328,6 +329,7 @@ func runTaskUpdate(cmd *cobra.Command, args []string, action string) error {
 
 	green := color.New(color.FgGreen).SprintFunc()
 	fmt.Printf("%s Updated task '%s': %s\n", green("✓"), task.Name, strings.Join(changes, ", "))
+	printHiddenDay(reg, projectName, task, u.Card)
 	return nil
 }
 

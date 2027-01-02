@@ -98,7 +98,7 @@ var logRules = map[string]ruleFunc{
 // ruleFor is the rule of an event type; nil for agmd's own records, so a
 // record a rule writes can never trigger a rule.
 func ruleFor(typ string) ruleFunc {
-	for _, own := range []string{"task.", "rule.", "intent."} {
+	for _, own := range []string{"task.", "goal.", "rule.", "intent."} {
 		if strings.HasPrefix(typ, own) {
 			return nil
 		}

@@ -183,7 +183,7 @@ func runTaskNext(cmd *cobra.Command, args []string) error {
 		change.commit("task.claimed", picked, "", data)
 	}
 
-	item := taskToJSONItem(picked, taskMap, assignments, true)
+	item := taskToJSONItem(picked, taskMap, assignments, readGoals(reg, projectName, tasks), true)
 	if err := attachComments(reg, &item); err != nil {
 		return fmt.Errorf("failed to load comments: %w", err)
 	}

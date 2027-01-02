@@ -12,8 +12,9 @@ import (
 )
 
 // `task lint` finds tasks that are likely forgotten: old human- tasks from
-// before the human flag (invisible to `list --human`), and open tasks that a
-// comment says were replaced (they should be closed with `task replace`).
+// before the human flag (invisible to `list --human`), open tasks that a
+// comment says were replaced (they should be closed with `task replace`), and
+// open tasks without a goal or without a title of their own.
 
 // replacedStatementPattern finds "replaced by <name>" or "superseded by
 // <name>"; group 1 holds up to three words before it, group 2 the name.
@@ -61,6 +62,10 @@ var taskLintCmd = &cobra.Command{
   replaced-but-open       the task is open but a comment states it was
                           "replaced by <task>" or "superseded by <task>"
                           (fix: agmd task replace <task> --by <new>)
+  no-goal                 the task is open and in no goal
+                          (fix: agmd task update <task> --feature <goal>)
+  subject-is-slug         the task is open and its title is only its name
+                          (fix: agmd task update <task> --subject "...")
 
 Only open tasks are checked; --all also checks completed ones.
 
@@ -106,6 +111,17 @@ func lintTasks(reg *registry.Registry, projectName string, tasks []*Task, includ
 		}
 		if t.Status == "completed" {
 			continue
+		}
+		if strings.TrimSpace(t.Feature) == "" {
+			findings = append(findings, taskLintFinding{
+				Task: t.Name, ID: t.ID, Kind: "no-goal", Detail: "open and in no goal",
+			})
+		}
+		if subjectIsSlug(t) {
+			findings = append(findings, taskLintFinding{
+				Task: t.Name, ID: t.ID, Kind: "subject-is-slug",
+				Detail: fmt.Sprintf("the title %q is only the task's name", t.Subject),
+			})
 		}
 		comments, err := loadTaskComments(reg, projectName, t.ID)
 		if err != nil {
